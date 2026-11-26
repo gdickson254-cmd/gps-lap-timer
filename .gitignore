@@ -1,0 +1,18 @@
+# Python-generated files
+__pycache__/
+*.py[oc]
+build/
+dist/
+wheels/
+*.egg-info
+
+# Virtual environments
+.venv
+
+# Secrets: the database login lives here, never in git
+.env
+
+# Tool caches and temp files
+.pytest_cache/
+.ruff_cache/
+*.tmp

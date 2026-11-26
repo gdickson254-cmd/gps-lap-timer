@@ -1,0 +1,13 @@
+{
+  "tracks": [
+    {
+      "name": "Bluff Creek Middle Track",
+      "start": {
+        "lat": 41.19406174868345,
+        "lon": -92.75809809565544,
+        "heading_deg": 49.71445747947702
+      },
+      "width_m": 19.812
+    }
+  ]
+}
