@@ -30,6 +30,12 @@ corners are approximate. The app says so where it matters.
 Garmin `.fit`, `.zip` or `.gpx` file; it's analysed in their browser session and not kept.
 Personal features (Garmin download, database, food diary) are off in the demo.
 
+Session 4 also has GoPro HERO13 footage of all 12 laps: the **Video** view plays it with a
+live overlay (lap, lap time, speed, corner, mini-map) and jump-to-lap/corner buttons, and
+**Jumps & airtime** measures every jump from the camera's accelerometer. The clip streams
+from this repo's `demo-video-1` release; its GPS and accelerometer data are in
+`demo_videos/` (re-encoding a video drops GoPro's own telemetry track).
+
 ## Run it yourself
 
 Needs Python 3.13+ and [uv](https://docs.astral.sh/uv/).

@@ -9,6 +9,9 @@ wheels/
 # Virtual environments
 .venv
 
+# Your GoPro videos (huge, and personal): never in git
+videos/
+
 # Secrets: the database login lives here, never in git
 .env
 

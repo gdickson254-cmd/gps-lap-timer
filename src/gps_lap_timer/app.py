@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import math
 import os
 import zipfile
 from pathlib import Path
+from struct import error as struct_error
 
 import fitdecode
 import folium
@@ -16,10 +18,12 @@ import plotly.express as px
 import plotly.graph_objects as go
 import psycopg
 import streamlit as st
+import streamlit.components.v1 as components
 from branca.colormap import LinearColormap
 from gpxpy.gpx import GPXException
 from streamlit_folium import st_folium
 
+from gps_lap_timer.airtime import find_airtime, group_jumps, place_jumps
 from gps_lap_timer.analysis import Settings, analyse, settings_for
 from gps_lap_timer.body import has_hr, hr_band_minutes, lap_body
 from gps_lap_timer.coach import (
@@ -39,7 +43,17 @@ from gps_lap_timer.corners import (
 from gps_lap_timer.db import connect as db_connect
 from gps_lap_timer.db import database_url, describe, ensure_schema, save_ride
 from gps_lap_timer.demo import demo_gpx
+from gps_lap_timer.fuse import fuse, gopro_share
 from gps_lap_timer.garmin import fetch_recent
+from gps_lap_timer.gopro import (
+    VideoInfo,
+    align,
+    find_videos,
+    load_telemetry,
+    overlap_s,
+    read_video,
+    ride_to_video,
+)
 from gps_lap_timer.jumps import (
     align_offset,
     crest_laps,
@@ -86,6 +100,8 @@ from gps_lap_timer.tracks import (
     track_laps,
 )
 from gps_lap_timer.units import ALL, US
+from gps_lap_timer.videoplayer import build_timeline, player_html
+from gps_lap_timer.videoserve import VideoServer, default_video_folders
 from gps_lap_timer.views import (
     V_BODY,
     V_COMPARE,
@@ -94,8 +110,10 @@ from gps_lap_timer.views import (
     V_ELEV,
     V_FOOD,
     V_HISTORY,
+    V_JUMPS,
     V_LINES,
     V_STARTS,
+    V_VIDEO,
     VIEWS,
 )
 
@@ -247,7 +265,104 @@ except (ValueError, fitdecode.FitError, GPXException, zipfile.BadZipFile) as exc
     st.stop()
 
 file_id = hashlib.sha1(data).hexdigest()
+raw_file_id = file_id  # the ride file itself (file_id also says which GPS is used)
 total_kcal = df.attrs.get("calories")
+
+
+# ---------------------------------------------------------------- GoPro videos of this ride
+@st.cache_data(show_spinner=False, max_entries=500)
+def video_meta(path: str, mtime: float, size: int) -> VideoInfo | None:
+    """GoPro telemetry for one file (cached until the file changes)."""
+    try:
+        return read_video(Path(path))
+    except (ValueError, OSError, struct_error, KeyError, IndexError):
+        return None  # not a readable MP4, or no usable index
+
+
+@st.cache_data(show_spinner=False)
+def demo_video(telemetry: str, mtime: float, url: str, title: str) -> VideoInfo:
+    return load_telemetry(Path(telemetry), url=url, title=title)
+
+
+def demo_videos() -> list[VideoInfo]:
+    """The public demo's published clips: a list of {title, url, telemetry}."""
+    manifest = os.environ.get("GPS_LAP_TIMER_DEMO_VIDEOS")
+    if not manifest or not Path(manifest).is_file():
+        return []
+    base = Path(manifest).parent
+    out = []
+    for item in json.loads(Path(manifest).read_text(encoding="utf-8")):
+        tele = base / item["telemetry"]
+        if tele.is_file():
+            out.append(
+                demo_video(str(tele), tele.stat().st_mtime, item["url"], item["title"])
+            )
+    return out
+
+
+def videos_of_ride(ride_df: pd.DataFrame) -> list[tuple[VideoInfo, float]]:
+    """Videos whose GPS clock overlaps this ride, longest overlap first."""
+    if DEMO:
+        found = [(v, s) for v in demo_videos() if (s := overlap_s(v, ride_df)) > 5]
+        return sorted(found, key=lambda x: -x[1])
+    found = []
+    for p in find_videos(
+        st.session_state.get("video_folders") or default_video_folders()
+    ):
+        try:
+            stat = p.stat()
+        except OSError:
+            continue
+        info = video_meta(str(p), stat.st_mtime, stat.st_size)
+        if info is not None and (secs := overlap_s(info, ride_df)) > 5:
+            found.append((info, secs))
+    return sorted(found, key=lambda x: -x[1])
+
+
+@st.cache_data(show_spinner=False)
+def video_alignment(path: str, mtime: float, ride_id: str, _video, _ride) -> tuple:
+    """(watch GPS delay s, median distance m) between a video and the watch track."""
+    return align(_video, _ride)
+
+
+def synced_videos(
+    ride_df: pd.DataFrame, ride_id: str, vids: list[tuple[VideoInfo, float]]
+) -> list[tuple[VideoInfo, float]]:
+    """Videos filmed on this bike (GPS within ~12 m of the watch), with their delay."""
+    out = []
+    for info, _secs in vids:
+        lag, spread = video_alignment(
+            str(info.path), info.path.stat().st_mtime, ride_id, info, ride_df
+        )
+        if spread <= 12:
+            out.append((info, lag))
+    return out
+
+
+@st.cache_data(show_spinner="Combining watch and GoPro data…")
+def fused_ride(ride_id: str, video_keys: tuple, _watch, _synced) -> pd.DataFrame:
+    """The ride with GoPro 10 Hz GPS wherever it filmed (cached per ride + videos)."""
+    return add_metrics(fuse(_watch, _synced))
+
+
+watch_df = df  # the watch's own track (alignment always uses this)
+with st.spinner("Checking for GoPro videos of this ride…"):
+    ride_videos = videos_of_ride(watch_df)
+synced = synced_videos(watch_df, raw_file_id, ride_videos) if ride_videos else []
+use_gopro = bool(synced) and st.sidebar.toggle(
+    "🎥 Use GoPro GPS where filmed",
+    value=True,
+    help="Where a GoPro on your bike was recording, use its GPS (10 times a second) "
+    "for position, speed, laps and corners instead of the watch's (once a second). "
+    "Heart rate, calories and elevation still come from the watch, and the watch "
+    "covers anything the camera didn't film.",
+)
+if use_gopro:
+    keys = tuple(
+        (str(i.path), i.path.stat().st_mtime, round(lag, 3)) for i, lag in synced
+    )
+    df = fused_ride(raw_file_id, keys, watch_df, synced)
+    file_id = f"{raw_file_id}+gopro"  # lines are placed afresh on the combined track
 track_box = st.sidebar.container(border=True)  # filled in below, once lines are set
 # Database status, filled in below (no box at all in the public demo).
 db_box = st.sidebar.container(border=not DEMO)
@@ -515,11 +630,20 @@ with db_box:
             for i, path in enumerate(files, start=1):
                 try:
                     ride_df = prepare_file(str(path), path.stat().st_mtime)
+                    rid = hashlib.sha1(path.read_bytes()).hexdigest()
+                    # Same as opening the ride: GoPro 10 Hz GPS where it filmed.
+                    vids = videos_of_ride(ride_df)
+                    on_bike = synced_videos(ride_df, rid, vids) if vids else []
+                    if on_bike:
+                        keys = tuple(
+                            (str(i.path), i.path.stat().st_mtime, round(lg, 3))
+                            for i, lg in on_bike
+                        )
+                        ride_df = fused_ride(rid, keys, ride_df, on_bike)
                     s = settings_for(ride_df, match_track(ride_df, tracks_saved))
                     if s is None:
                         skipped.append(path.name)
                     else:
-                        rid = hashlib.sha1(path.read_bytes()).hexdigest()
                         save_to_db(db_url, rid, path.name, ride_df, s)
                         done += 1
                 except (ValueError, OSError, fitdecode.FitError, GPXException) as exc:
@@ -643,6 +767,8 @@ if total_kcal:
     extras.append(f"{total_kcal:.0f} kcal")
 if has_hr(df):
     extras.append(f"avg HR {df['heart_rate'].mean():.0f} bpm")
+if ride_videos:
+    extras.append(f"🎥 {len(ride_videos)} video{'s' if len(ride_videos) > 1 else ''}")
 if extras:
     c5.caption(" · ".join(extras))
 
@@ -875,6 +1001,15 @@ with right:
             table["Avg HR"] = body["avg_hr"].round(0)
         if "kcal" in body:
             table["kcal (est.)"] = body["kcal"].round(1)
+        if use_gopro:
+
+            def lap_source(row) -> str:
+                share = gopro_share(df, row.start_s, row.end_s)
+                if share >= 0.9:
+                    return "🎥 10 Hz"
+                return "⌚ 1 Hz" if share <= 0.1 else f"mixed ({share:.0%} 🎥)"
+
+            table["GPS"] = [lap_source(r) for r in laps.itertuples()]
         st.dataframe(pd.DataFrame(table), hide_index=True, width="stretch")
         bars = px.bar(
             laps, x="lap", y="time_s", labels={"lap": "Lap", "time_s": "Seconds"}
@@ -949,7 +1084,8 @@ if passes is not None:
 # app quick and lets maps size themselves (a map drawn in a hidden tab has no
 # size, so it can't zoom to fit).
 # Clicking the selected button again would deselect it (None): stay on that view.
-SHOWN_VIEWS = [v for v in VIEWS if not (DEMO and v == V_FOOD)]  # no diary in the demo
+# No diary or local video files in the public demo.
+SHOWN_VIEWS = [v for v in VIEWS if not (DEMO and v == V_FOOD)]  # no diary in demo
 picked = st.segmented_control("Analysis", SHOWN_VIEWS, default=V_COMPARE, key="view")
 view = picked or st.session_state.get("last_view", V_COMPARE)
 st.session_state.last_view = view
@@ -1156,6 +1292,298 @@ if view == V_COMPARE:
                     1  # fresh chart, so the old click is forgotten
                 )
                 st.rerun()
+
+
+# ---------------------------------------------------------------- video
+@st.cache_resource
+def video_server() -> VideoServer:
+    """One local streaming server for the whole app (127.0.0.1 only)."""
+    return VideoServer()
+
+
+if view == V_VIDEO:
+    with (
+        st.container()
+        if DEMO
+        else st.expander("Where to look for videos", expanded=not ride_videos)
+    ):
+        if DEMO:
+            st.caption(
+                "Demo: GoPro HERO13 footage of 12 laps (session 4), synced to the "
+                "watch by GPS time. The clip streams from GitHub; give it a moment to "
+                "start."
+            )
+            folders_text = ""
+        else:
+            folders_text = st.text_area(
+                "Video folders (one per line)",
+                value="\n".join(
+                    str(p)
+                    for p in (
+                        st.session_state.get("video_folders") or default_video_folders()
+                    )
+                ),
+                help="GoPro .MP4 files in these folders (and one level of subfolders) "
+                "are checked. Only each file's index and GPS data are read, so even "
+                "big files are quick. Nothing is copied or uploaded.",
+            )
+            if st.button("Use these folders"):
+                st.session_state.video_folders = [
+                    Path(line.strip())
+                    for line in folders_text.splitlines()
+                    if line.strip()
+                ]
+                st.rerun()
+    if not ride_videos:
+        st.info(
+            "No GoPro videos of this ride found. Videos are matched by the GPS clock "
+            "GoPro cameras record inside the file, so they need to be original GoPro "
+            "files (or exports that kept the GPS data), in one of the folders above."
+        )
+    else:
+
+        def video_label(i: int) -> str:
+            info, secs = ride_videos[i]
+            return (
+                f"{info.title or info.path.name} · {info.duration_s / 60:.1f} min · "
+                f"{secs / 60:.1f} min of this ride"
+            )
+
+        pick = st.selectbox(
+            "Video", range(len(ride_videos)), format_func=video_label, key="video_pick"
+        )
+        info, _ = ride_videos[pick]
+        stat = info.path.stat()
+        lag, spread = video_alignment(
+            str(info.path), stat.st_mtime, raw_file_id, info, watch_df
+        )
+        if spread <= 12:
+            st.caption(
+                f"✓ Synced: the camera and your watch agree to within {spread:.0f} m "
+                f"once the watch's GPS delay ({lag:+.2f} s) is allowed for, so this was "
+                "filmed on your bike."
+            )
+        else:
+            st.warning(
+                f"This video overlaps the ride in time, but its GPS is about {spread:.0f} m "
+                "from your watch's, so it was probably filmed on another bike. The "
+                "overlay shows *your* laps and speed."
+            )
+        timeline = build_timeline(df, laps, ctimes, corners, info, lag, u)
+        first = next((c["t"] for c in timeline["chapters"]), 0.0)
+        components.html(
+            player_html(
+                info.url or video_server().url_for(info.path), timeline, start_t=first
+            ),
+            height=800,
+            scrolling=True,
+        )
+        on_video = len(timeline["chapters"])
+        st.caption(
+            f"{on_video} of your {len(laps)} laps are on this video. Click a lap to play "
+            "from its start, or a corner button (C1, C2…) to play that corner on that "
+            "lap with a 2-second run-up; hover a corner button for its time and speeds."
+            + (
+                ""
+                if DEMO
+                else " The video streams from your own computer and isn't copied anywhere."
+            )
+        )
+
+
+# ---------------------------------------------------------------- jumps & airtime
+@st.cache_data(show_spinner="Finding airtime in the GoPro data…")
+def video_airtime(path: str, mtime: float, _info: VideoInfo) -> pd.DataFrame:
+    return find_airtime(_info)
+
+
+if view == V_JUMPS:
+    if not synced:
+        st.info(
+            "Airtime needs a GoPro that was on your bike during this ride: its "
+            "accelerometer (about 200 readings a second) shows exactly when you leave "
+            "the ground and land. Your watch alone can't measure it."
+        )
+    else:
+        placed_all = []
+        filmed_laps = set()
+        for info, lag in synced:
+            airs = video_airtime(str(info.path), info.path.stat().st_mtime, info)
+            placed_all.append(place_jumps(airs, info, df, lag, laps))
+            for r in laps.itertuples():
+                ends = ride_to_video(np.array([r.start_s, r.end_s]), info, df, lag)
+                if not np.isnan(ends).any():
+                    filmed_laps.add(int(r.lap))
+        placed = (
+            pd.concat(placed_all, ignore_index=True) if placed_all else pd.DataFrame()
+        )
+        jumps, per_lap = group_jumps(placed, len(filmed_laps))
+        if jumps.empty:
+            st.info("No regular jumps found on the filmed laps of this ride.")
+        else:
+            st.subheader(f"{len(jumps)} jumps on {len(filmed_laps)} filmed laps")
+            biggest = jumps.loc[jumps["best_air_s"].idxmax()]
+            hardest = jumps.loc[jumps["avg_landing_g"].idxmax()]
+            j1, j2, j3 = st.columns(3)
+            j1.metric(
+                "Biggest air",
+                f"{biggest['best_air_s']:.2f}s",
+                f"Jump {int(biggest['jump'])}",
+                delta_color="off",
+            )
+            per_lap_air = per_lap.groupby("lap")["air_s"].sum()
+            j2.metric(
+                "Air per lap",
+                f"{per_lap_air.mean():.1f}s",
+                help="Total time in the air on a lap, averaged over the filmed laps.",
+            )
+            j3.metric(
+                "Hardest landings",
+                f"{hardest['avg_landing_g']:.1f} g",
+                f"Jump {int(hardest['jump'])}",
+                delta_color="off",
+                help="Average peak force on landing (1 g = standing still).",
+            )
+
+            a, b = st.columns([3, 2])
+            with a:
+                jm = folium.Map(
+                    location=[jumps["lat"].mean(), jumps["lon"].mean()],
+                    zoom_start=17,
+                    tiles="OpenStreetMap",
+                )
+                if ref_lap is not None:
+                    folium.PolyLine(
+                        lap_points(df, ref_lap)[["lat", "lon"]].to_numpy().tolist(),
+                        color="#888",
+                        weight=3,
+                    ).add_to(jm)
+                for j in jumps.itertuples():
+                    corner_marker(
+                        j.jump,
+                        "#1f77b4",
+                        f"<b>Jump {j.jump}</b><br>air: best {j.best_air_s:.2f}s, "
+                        f"avg {j.avg_air_s:.2f}s<br>takeoff ~"
+                        f"{u.speed_from_kmh(j.avg_takeoff_kmh):.0f} {u.speed} · landing "
+                        f"{j.avg_landing_g:.1f} g<br>jumped on {j.times} of "
+                        f"{len(filmed_laps)} laps",
+                        j.lat,
+                        j.lon,
+                    ).add_to(jm)
+                jm.fit_bounds(
+                    [
+                        [jumps["lat"].min(), jumps["lon"].min()],
+                        [jumps["lat"].max(), jumps["lon"].max()],
+                    ]
+                )
+                st_folium(
+                    jm,
+                    height=380,
+                    use_container_width=True,
+                    returned_objects=[],
+                    key="jm",
+                )
+            with b:
+                st.dataframe(
+                    pd.DataFrame(
+                        {
+                            "Jump": jumps["jump"],
+                            f"Into lap ({u.short})": u.short_from_m(jumps["lap_dist"])
+                            .round(0)
+                            .astype(int),
+                            "Best air": jumps["best_air_s"].map(lambda s: f"{s:.2f}s"),
+                            "Avg air": jumps["avg_air_s"].map(lambda s: f"{s:.2f}s"),
+                            f"Takeoff {u.speed}": u.speed_from_kmh(
+                                jumps["avg_takeoff_kmh"]
+                            ).round(0),
+                            "Landing g": jumps["avg_landing_g"].round(1),
+                            "Laps": jumps["times"],
+                        }
+                    ),
+                    hide_index=True,
+                    width="stretch",
+                )
+
+            grid = per_lap.pivot_table(
+                index="lap", columns="jump", values="air_s", aggfunc="max"
+            )
+            land = per_lap.pivot_table(
+                index="lap", columns="jump", values="landing_g", aggfunc="max"
+            ).reindex_like(grid)
+            take = per_lap.pivot_table(
+                index="lap", columns="jump", values="takeoff_kmh", aggfunc="max"
+            ).reindex_like(grid)
+            hover = [
+                [
+                    "Not jumped (or not filmed)"
+                    if pd.isna(grid.iloc[i, k])
+                    else f"Lap {grid.index[i]} · Jump {grid.columns[k]}<br>"
+                    f"air {grid.iloc[i, k]:.2f}s · takeoff "
+                    f"{u.speed_from_kmh(take.iloc[i, k]):.0f} {u.speed}<br>"
+                    f"landing {land.iloc[i, k]:.1f} g"
+                    for k in range(grid.shape[1])
+                ]
+                for i in range(grid.shape[0])
+            ]
+            hm = go.Figure(
+                go.Heatmap(
+                    z=grid.to_numpy(),
+                    x=[f"J{c}" for c in grid.columns],
+                    y=[f"Lap {i}" for i in grid.index],
+                    text=grid.map(
+                        lambda v: "" if pd.isna(v) else f"{v:.2f}"
+                    ).to_numpy(),
+                    texttemplate="%{text}",
+                    customdata=hover,
+                    hovertemplate="%{customdata}<extra></extra>",
+                    colorscale="Blues",
+                    showscale=False,
+                    xgap=2,
+                    ygap=2,
+                )
+            )
+            hm.update_layout(
+                title="Airtime by lap and jump (seconds, darker = more air)",
+                height=max(240, 28 * len(grid) + 60),
+                margin=CHART_MARGIN,
+                yaxis={"autorange": "reversed"},
+            )
+            st.plotly_chart(hm, width="stretch")
+
+            # Does more air cost or save time? (Too much air often means floating
+            # instead of driving through; too little can mean scrubbing speed.)
+            lap_air = (
+                per_lap_air.rename("air")
+                .to_frame()
+                .join(laps.set_index("lap")[["time_s", "status"]])
+            )
+            lap_air = lap_air[lap_air["status"] == "clean"]
+            if len(lap_air) >= 5 and lap_air["air"].std() > 0:
+                r = float(lap_air["air"].corr(lap_air["time_s"]))
+                slope = float(np.polyfit(lap_air["air"], lap_air["time_s"], 1)[0])
+                if r >= 0.4:
+                    st.markdown(
+                        f"**More air cost you time:** laps with more total airtime were "
+                        f"slower (about {slope:+.1f}s of lap time per extra second in the "
+                        "air). Try staying lower over the jumps and getting back on the "
+                        "throttle sooner."
+                    )
+                elif r <= -0.4:
+                    st.markdown(
+                        f"**More air paid off:** laps with more total airtime were faster "
+                        f"(about {abs(slope):.1f}s quicker per extra second in the air), "
+                        "probably from carrying more speed over the jumps."
+                    )
+                else:
+                    st.caption(
+                        "No clear link between airtime and lap time this session."
+                    )
+            st.caption(
+                "Airtime is measured from the GoPro's accelerometer: you're in the air "
+                "while total acceleration is below 0.35 g, and the landing is the spike "
+                "after. Small bumps under 0.2 s aren't counted, and jumps are only listed "
+                "if you hit them on at least a third of the filmed laps."
+            )
 
 
 # ---------------------------------------------------------------- compare days
@@ -1876,7 +2304,8 @@ if view == V_ELEV:
     st.caption(
         "From the watch's barometric altitude. It shows the track's hills, but not "
         "jumps: a jump face is crossed in under a second and the barometer smooths over "
-        "several, so airtime can't be measured from a watch."
+        "several, so airtime can't be measured from a watch. With a GoPro on the bike "
+        "it can: see 🪂 Jumps & airtime."
     )
     if not has_altitude(df):
         st.info("This file has no altitude data.")

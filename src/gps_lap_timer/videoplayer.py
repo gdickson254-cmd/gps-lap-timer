@@ -1,0 +1,193 @@
+"""Build the synced video player: the GoPro video with a live overlay (lap, lap
+time, speed, corner), a mini track map with a moving dot, and buttons that jump
+to any lap or corner. It all runs in the browser, so playback never waits on
+the app.
+"""
+
+from __future__ import annotations
+
+import html
+import json
+
+import numpy as np
+import pandas as pd
+
+from gps_lap_timer.corners import Corner
+from gps_lap_timer.gopro import VideoInfo, ride_to_video, video_to_ride
+from gps_lap_timer.laps import format_time
+from gps_lap_timer.units import Units
+
+STEP_S = 0.25  # overlay resolution along the video
+
+
+def build_timeline(
+    ride: pd.DataFrame,
+    laps: pd.DataFrame,
+    corner_runs: pd.DataFrame,
+    corners: list[Corner],
+    video: VideoInfo,
+    lag: float,
+    u: Units,
+) -> dict:
+    """Everything the player needs, as plain lists (JSON-ready)."""
+    vt = np.arange(0.0, video.duration_s, STEP_S)
+    rt = video_to_ride(vt, video, ride, lag)
+    t = ride["t"].to_numpy()
+    ok = ~np.isnan(rt)
+    speed = np.full(len(vt), np.nan)
+    speed[ok] = u.speed_from_kmh(np.interp(rt[ok], t, ride["speed_kmh"].to_numpy()))
+    x = np.full(len(vt), np.nan)
+    y = np.full(len(vt), np.nan)
+    x[ok] = np.interp(rt[ok], t, ride["x"].to_numpy())
+    y[ok] = np.interp(rt[ok], t, ride["y"].to_numpy())
+
+    lap_no = np.zeros(len(vt), dtype=int)
+    lap_el = np.full(len(vt), np.nan)
+    for row in laps.itertuples():
+        inside = ok & (rt >= row.start_s) & (rt < row.end_s)
+        lap_no[inside] = int(row.lap)
+        lap_el[inside] = rt[inside] - row.start_s
+
+    labels = {c.number: c.label for c in corners}
+    corner_at = [""] * len(vt)
+    if not corner_runs.empty:
+        for r in corner_runs.itertuples():
+            inside = np.flatnonzero(ok & (rt >= r.entry_t) & (rt <= r.exit_t))
+            for i in inside:
+                corner_at[i] = f"Corner {r.corner} ({labels.get(r.corner, '')})"
+
+    # Mini-map frame: the whole ride's path, scaled into a 0..1 box (north up).
+    xs, ys = ride["x"].to_numpy(), ride["y"].to_numpy()
+    x0, x1, y0, y1 = xs.min(), xs.max(), ys.min(), ys.max()
+    span = max(x1 - x0, y1 - y0, 1.0)
+
+    def nx(v):
+        return np.round((v - x0) / span, 4)
+
+    def ny(v):
+        return np.round(1 - (v - y0) / span, 4)
+
+    keep = slice(None, None, max(1, len(xs) // 600))  # ~600 points is plenty
+    path = [
+        [float(a), float(b)] for a, b in zip(nx(xs[keep]), ny(ys[keep]), strict=True)
+    ]
+
+    chapters = []
+    for row in laps.itertuples():
+        v_start = float(ride_to_video(np.array([row.start_s]), video, ride, lag)[0])
+        if np.isnan(v_start):
+            continue
+        status = "" if row.status == "clean" else " ⚠"
+        entry = {
+            "lap": int(row.lap),
+            "label": f"Lap {row.lap} · {format_time(row.time_s)}{status}",
+            "t": round(v_start, 2),
+            "corners": [],
+        }
+        if not corner_runs.empty:
+            for r in corner_runs[corner_runs["lap"] == row.lap].itertuples():
+                v_c = float(ride_to_video(np.array([r.entry_t]), video, ride, lag)[0])
+                if not np.isnan(v_c):
+                    entry["corners"].append(
+                        {
+                            "label": f"C{r.corner}",
+                            "title": f"Corner {r.corner} ({labels.get(r.corner, '')}): "
+                            f"{r.time_s:.2f}s · in {u.speed_from_kmh(r.entry_kmh):.0f} · "
+                            f"slowest {u.speed_from_kmh(r.min_kmh):.0f} · out "
+                            f"{u.speed_from_kmh(r.exit_kmh):.0f} {u.speed}",
+                            "t": round(max(v_c - 2.0, 0.0), 2),  # 2 s lead-in
+                        }
+                    )
+        chapters.append(entry)
+
+    def clean_list(a, digits=2):
+        return [None if np.isnan(v) else round(float(v), digits) for v in a]
+
+    return {
+        "step": STEP_S,
+        "speed": clean_list(speed, 1),
+        "lap": lap_no.tolist(),
+        "lapEl": clean_list(lap_el, 2),
+        "corner": corner_at,
+        "x": [None if np.isnan(v) else float(v) for v in nx(x)],
+        "y": [None if np.isnan(v) else float(v) for v in ny(y)],
+        "path": path,
+        "chapters": chapters,
+        "unit": u.speed,
+    }
+
+
+def player_html(url: str, timeline: dict, start_t: float = 0.0) -> str:
+    data = json.dumps(timeline)
+    return f"""
+<div id="wrap" style="font-family: system-ui, sans-serif; color: #eee;">
+  <div style="position: relative; width: 100%; background: #000;">
+    <video id="v" controls preload="metadata" playsinline
+           style="width: 100%; display: block; max-height: 520px;">
+      <source src="{html.escape(url)}" type="video/mp4">
+    </video>
+    <div id="hud" style="position: absolute; top: 10px; left: 10px; padding: 8px 12px;
+         background: rgba(0,0,0,.6); border-radius: 8px; font-size: 15px; line-height: 1.4;
+         pointer-events: none; min-width: 170px;">
+      <div id="lap" style="font-weight: 700;">—</div>
+      <div id="speed" style="font-size: 26px; font-weight: 800;">—</div>
+      <div id="corner" style="color: #ffb347;"></div>
+    </div>
+    <svg id="map" viewBox="-0.05 -0.05 1.1 1.1" style="position: absolute; right: 10px;
+         top: 10px; width: 150px; height: 150px; background: rgba(0,0,0,.55);
+         border-radius: 8px; pointer-events: none;">
+      <polyline id="path" fill="none" stroke="#aaa" stroke-width="0.012"
+                stroke-linejoin="round" />
+      <circle id="dot" r="0.035" fill="#e6007e" stroke="#fff" stroke-width="0.01" />
+    </svg>
+  </div>
+  <div id="chapters" style="margin-top: 8px; max-height: 210px; overflow-y: auto;
+       font-size: 13px; color: #ddd;"></div>
+</div>
+<script>
+const D = {data};
+const v = document.getElementById('v');
+document.getElementById('path').setAttribute('points',
+  D.path.map(p => p[0] + ',' + p[1]).join(' '));
+function fmt(s) {{
+  if (s === null || isNaN(s)) return '';
+  const m = Math.floor(s / 60), r = (s - 60 * m).toFixed(1).padStart(4, '0');
+  return m + ':' + r;
+}}
+function update() {{
+  const i = Math.min(Math.round(v.currentTime / D.step), D.speed.length - 1);
+  const lap = D.lap[i];
+  document.getElementById('lap').textContent =
+    lap ? ('Lap ' + lap + ' · ' + fmt(D.lapEl[i])) : 'Not on a lap';
+  const s = D.speed[i];
+  document.getElementById('speed').textContent =
+    (s === null ? '—' : Math.round(s)) + ' ' + D.unit;
+  document.getElementById('corner').textContent = D.corner[i] || '';
+  const dot = document.getElementById('dot');
+  if (D.x[i] === null) {{ dot.style.display = 'none'; }}
+  else {{ dot.style.display = ''; dot.setAttribute('cx', D.x[i]); dot.setAttribute('cy', D.y[i]); }}
+  if (!v.paused) requestAnimationFrame(update);
+}}
+v.addEventListener('play', () => requestAnimationFrame(update));
+v.addEventListener('seeked', update);
+v.addEventListener('loadedmetadata', () => {{ v.currentTime = {start_t:.2f}; update(); }});
+function jump(t) {{ v.currentTime = t; v.play(); }}
+const box = document.getElementById('chapters');
+const btn = 'cursor:pointer;border:1px solid #555;background:#222;color:#eee;' +
+            'border-radius:6px;padding:2px 8px;margin:2px;font-size:12px;';
+D.chapters.forEach(c => {{
+  const row = document.createElement('div');
+  row.style.margin = '3px 0';
+  const b = document.createElement('button');
+  b.textContent = '▶ ' + c.label; b.setAttribute('style', btn + 'font-weight:600;');
+  b.onclick = () => jump(c.t); row.appendChild(b);
+  c.corners.forEach(k => {{
+    const cb = document.createElement('button');
+    cb.textContent = k.label; cb.title = k.title; cb.setAttribute('style', btn);
+    cb.onclick = () => jump(k.t); row.appendChild(cb);
+  }});
+  box.appendChild(row);
+}});
+update();
+</script>
+"""

@@ -18,6 +18,8 @@ def activities(tmp_path, monkeypatch):
     monkeypatch.setenv("GPS_LAP_TIMER_FOOD_DIR", str(tmp_path / "raw"))
     # Never save to the real database from tests (an empty value beats .env).
     monkeypatch.setenv("LAP_TIMER_DATABASE_URL", "")
+    # Never scan the real Downloads/Videos folders for GoPro files.
+    monkeypatch.setenv("GPS_LAP_TIMER_VIDEOS", str(tmp_path / "videos"))
     return tmp_path
 
 
@@ -238,6 +240,91 @@ def test_public_demo_hides_everything_personal(tmp_path, monkeypatch):
     assert not any("Food" in o for o in buttons(at, "Analysis").options)
     assert at.sidebar.selectbox[0].value.startswith("2026-01-01_test-track_1.csv")
     assert not (tmp_path / "demo_tracks.json").exists()  # nothing written
+
+
+def test_gopro_video_of_the_ride_is_used_and_jumps_found(activities):
+    from datetime import UTC, datetime
+
+    from test_gopro_data import jumps_at
+    from test_video import ride_at, write_gopro_mp4
+
+    from gps_lap_timer.loader import to_ride_csv
+
+    start = datetime(2026, 11, 15, 19, 55, 0, tzinfo=UTC)
+    ride = ride_at(start, laps=5)
+    (activities / "2026-11-15_test-ride.csv").write_text(
+        to_ride_csv(ride[["time", "lat", "lon"]])
+    )
+    videos = activities / "videos"
+    videos.mkdir()
+    write_gopro_mp4(
+        videos / "GX010001.MP4", start, ride, accel=jumps_at([15.0, 40.0], 60.0)
+    )
+    at = run_app()
+    assert not at.exception
+    toggle = next(t for t in at.sidebar.toggle if "GoPro" in t.label)
+    assert toggle.value is True
+    assert any("🎥 1 video" in c.value for c in at.caption)
+    assert set(at.dataframe[0].value["GPS"]) == {"🎥 10 Hz"}
+    show(at, "Jumps")
+    assert not at.exception
+    assert any("jumps on" in h.value for h in at.subheader)
+    assert next(m for m in at.metric if m.label == "Biggest air").value.endswith("s")
+    # Switching the GoPro data off goes back to the watch's track.
+    toggle.set_value(False).run()
+    assert not at.exception
+    assert "GPS" not in at.dataframe[0].value.columns
+
+
+def test_public_demo_streams_its_published_clip(tmp_path, monkeypatch):
+    """Demo mode: the clip plays from its published URL, synced via its telemetry
+    file, and the Jumps view works from that file's accelerometer data."""
+    import json
+    from datetime import UTC, datetime
+
+    from test_gopro_data import jumps_at
+    from test_video import ride_at, write_gopro_mp4
+
+    from gps_lap_timer.gopro import read_video, save_telemetry
+    from gps_lap_timer.loader import to_ride_csv
+
+    start = datetime(2026, 11, 15, 19, 55, 0, tzinfo=UTC)
+    ride = ride_at(start, laps=5)
+    rides = tmp_path / "demo_rides"
+    rides.mkdir()
+    (rides / "2026-11-15_test_1.csv").write_text(
+        to_ride_csv(ride[["time", "lat", "lon"]])
+    )
+    write_gopro_mp4(tmp_path / "orig.mp4", start, ride, accel=jumps_at([15, 40], 60.0))
+    vids = tmp_path / "demo_videos"
+    vids.mkdir()
+    save_telemetry(read_video(tmp_path / "orig.mp4"), vids / "clip.telemetry.json.gz")
+    url = "https://example.invalid/releases/clip.mp4"
+    (vids / "videos.json").write_text(
+        json.dumps(
+            [{"title": "Demo clip", "url": url, "telemetry": "clip.telemetry.json.gz"}]
+        )
+    )
+    for k, v in {
+        "GPS_LAP_TIMER_DEMO": "1",
+        "GPS_LAP_TIMER_ACTIVITIES": str(rides),
+        "GPS_LAP_TIMER_TRACKS": str(tmp_path / "tracks.json"),
+        "GPS_LAP_TIMER_FOOD_DIR": str(tmp_path / "none"),
+        "GPS_LAP_TIMER_DEMO_VIDEOS": str(vids / "videos.json"),
+        "GPS_LAP_TIMER_VIDEOS": str(tmp_path / "no-local-videos"),
+        "LAP_TIMER_DATABASE_URL": "",
+    }.items():
+        monkeypatch.setenv(k, v)
+    at = run_app()
+    assert not at.exception
+    assert any("🎥 1 video" in c.value for c in at.caption)
+    show(at, "Video")
+    assert not at.exception
+    assert not at.text_area  # no local folder settings in the demo
+    page = next(iter(at.get("iframe"))).proto.srcdoc
+    assert url in page and "127.0.0.1" not in page
+    show(at, "Jumps")
+    assert any("jumps on" in h.value for h in at.subheader)
 
 
 def test_section_shows_passes(activities):

@@ -2,6 +2,8 @@
 
 V_COMPARE = "📈 Lap comparison"
 V_DAYS = "🗓️ Compare days"
+V_VIDEO = "🎥 Video"
+V_JUMPS = "🪂 Jumps & airtime"
 V_CORNERS = "↪️ Corners"
 V_LINES = "🔍 Line choice"
 V_BODY = "❤️ Heart rate & calories"
@@ -12,6 +14,8 @@ V_HISTORY = "🏆 Track history"
 VIEWS = [
     V_COMPARE,
     V_DAYS,
+    V_VIDEO,
+    V_JUMPS,
     V_CORNERS,
     V_LINES,
     V_BODY,

@@ -144,6 +144,11 @@ def ride_summary(df: pd.DataFrame, r: RideResult) -> dict[str, Any]:
         "avg_lap_s": float(clean["time_s"].mean()) if len(clean) else None,
         "lap_spread_s": float(clean["time_s"].std()) if len(clean) > 1 else None,
         "ideal_lap_s": ideal,
+        # Which GPS the laps were measured with: "watch", or "gopro+watch" when
+        # GoPro 10 Hz data replaced the watch's track where it filmed.
+        "gps_source": "gopro+watch"
+        if "source" in df and (df["source"] == "gopro").any()
+        else "watch",
     }
 
 

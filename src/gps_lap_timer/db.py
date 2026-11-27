@@ -36,7 +36,7 @@ URL_VAR = "LAP_TIMER_DATABASE_URL"
 TEST_URL_VAR = "LAP_TIMER_TEST_DATABASE_URL"
 ROLE = "lap_timer"
 DATABASES = ("lap_timer", "lap_timer_test")
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2  # 2: rides.gps_source
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS schema_version (
@@ -148,9 +148,13 @@ CREATE TABLE IF NOT EXISTS starts (
     PRIMARY KEY (ride_id, start)
 );
 
--- Handy for querying: every lap with its ride's date and track.
+-- Version 2: which GPS the laps came from ("watch" or "gopro+watch").
+ALTER TABLE rides ADD COLUMN IF NOT EXISTS gps_source text;
+
+-- Handy for querying: every lap with its ride's date and track. (New columns go
+-- at the end: PostgreSQL lets a view gain columns there without dropping it.)
 CREATE OR REPLACE VIEW lap_history AS
-SELECT r.track_name, r.activity_date, r.file_name, l.*
+SELECT r.track_name, r.activity_date, r.file_name, l.*, r.gps_source
 FROM laps l JOIN rides r USING (ride_id);
 """
 
@@ -218,9 +222,9 @@ def save_ride(
                 duration_s, distance_m, calories, avg_hr, max_hr, track_name,
                 line_width_m, lines, laps, clean_laps, best_lap_s, avg_lap_s,
                 lap_spread_s, ideal_lap_s, food_kcal, food_carbs_g, food_protein_g,
-                carbs_before_ride_g, day_burned_kcal)
+                carbs_before_ride_g, day_burned_kcal, gps_source)
             VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s,
-                    %s, %s, %s, %s, %s, %s, %s, %s)
+                    %s, %s, %s, %s, %s, %s, %s, %s, %s)
             """,
             (
                 ride_id,
@@ -247,6 +251,7 @@ def save_ride(
                 food.get("food_protein_g"),
                 food.get("carbs_before_ride_g"),
                 food.get("day_burned_kcal"),
+                summary["gps_source"],
             ),
         )
         lap_cols = [
