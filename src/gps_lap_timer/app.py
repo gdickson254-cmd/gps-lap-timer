@@ -6,9 +6,33 @@ import hashlib
 import json
 import math
 import os
+import sys
 import zipfile
 from pathlib import Path
 from struct import error as struct_error
+
+# Let this file be run directly (e.g. chosen as the main file on Streamlit Cloud):
+# make the package importable, and in a copy that has the demo rides but no
+# personal activities folder (the public repo), behave like streamlit_app.py.
+_HERE = Path(__file__).resolve()
+if str(_HERE.parents[1]) not in sys.path:
+    sys.path.insert(0, str(_HERE.parents[1]))
+_ROOT = _HERE.parents[2]
+if (
+    "GPS_LAP_TIMER_DEMO" not in os.environ
+    and not (_ROOT / "activities").is_dir()
+    and (_ROOT / "demo_rides").is_dir()
+):
+    os.environ.update(
+        {
+            "GPS_LAP_TIMER_DEMO": "1",
+            "GPS_LAP_TIMER_ACTIVITIES": str(_ROOT / "demo_rides"),
+            "GPS_LAP_TIMER_TRACKS": str(_ROOT / "demo_tracks.json"),
+            "GPS_LAP_TIMER_FOOD_DIR": str(_ROOT / "no-food-data"),
+            "GPS_LAP_TIMER_DEMO_VIDEOS": str(_ROOT / "demo_videos" / "videos.json"),
+            "LAP_TIMER_DATABASE_URL": "",
+        }
+    )
 
 import fitdecode
 import folium

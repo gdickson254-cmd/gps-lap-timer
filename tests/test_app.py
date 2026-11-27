@@ -327,6 +327,60 @@ def test_public_demo_streams_its_published_clip(tmp_path, monkeypatch):
     assert any("jumps on" in h.value for h in at.subheader)
 
 
+def test_app_file_runs_directly_as_the_public_demo(tmp_path, monkeypatch):
+    """Streamlit Cloud may be pointed at app.py instead of streamlit_app.py: in a
+    public-style copy (demo rides, no activities folder) it must still load, and
+    in demo mode. Runs a copy of the code in a fresh Python with no package
+    installed, as the host would."""
+    import os
+    import shutil
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    from gps_lap_timer.loader import load_gpx, to_ride_csv
+
+    repo = Path(__file__).resolve().parents[1]
+    copy = tmp_path / "public"
+    shutil.copytree(repo / "src", copy / "src")
+    (copy / "demo_rides").mkdir()
+    (copy / "demo_rides" / "2026-01-01_t_1.csv").write_text(
+        to_ride_csv(load_gpx(demo_gpx(laps=3)))
+    )
+    script = (
+        "import sys\n"
+        "from streamlit.testing.v1 import AppTest\n"
+        "at = AppTest.from_file(sys.argv[1], default_timeout=120).run()\n"
+        "import gps_lap_timer\n"
+        "print(gps_lap_timer.__file__)\n"
+        "print('EXC' if at.exception else 'OK', any('Demo' in i.value for i in at.info))\n"
+    )
+    env = {
+        k: v
+        for k, v in os.environ.items()
+        if not k.startswith(("GPS_LAP_TIMER", "LAP_TIMER", "PYTHONPATH"))
+    }
+    out = subprocess.run(
+        [
+            sys.executable,
+            "-I",
+            "-c",
+            script,
+            str(copy / "src" / "gps_lap_timer" / "app.py"),
+        ],
+        capture_output=True,
+        check=False,  # the assertions below report the output if it failed
+        text=True,
+        cwd=copy,
+        env=env,
+        timeout=300,
+    )
+    lines = out.stdout.strip().splitlines()
+    assert lines[-1] == "OK True", out.stdout + out.stderr
+    # The code ran from the copied folder (as on the host), not this checkout.
+    assert Path(lines[-2]).resolve().is_relative_to(copy.resolve()), lines[-2]
+
+
 def test_section_shows_passes(activities):
     at = run_app()
     at.session_state.sec_start = 100
