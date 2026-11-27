@@ -41,7 +41,7 @@ def food_dir() -> Path:
 def _read(path: Path) -> Any:
     try:
         return json.loads(path.read_text(encoding="utf-8"))
-    except OSError, json.JSONDecodeError:
+    except (OSError, json.JSONDecodeError):
         return None
 
 
@@ -51,7 +51,7 @@ def _value(nutrients: dict, key: str) -> float:
         v = v.get("value")
     try:
         return float(v) if v is not None else 0.0
-    except TypeError, ValueError:
+    except (TypeError, ValueError):
         return 0.0
 
 

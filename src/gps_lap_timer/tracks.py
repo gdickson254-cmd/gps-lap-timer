@@ -80,7 +80,7 @@ def load_tracks(path: Path | None = None) -> list[dict[str, Any]]:
         return []
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
-    except OSError, json.JSONDecodeError:
+    except (OSError, json.JSONDecodeError):
         return []
     return [t for t in data.get("tracks", []) if "name" in t and "start" in t]
 
