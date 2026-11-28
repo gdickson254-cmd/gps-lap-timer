@@ -381,6 +381,57 @@ def test_app_file_runs_directly_as_the_public_demo(tmp_path, monkeypatch):
     assert Path(lines[-2]).resolve().is_relative_to(copy.resolve()), lines[-2]
 
 
+def test_demo_entry_reloads_modules_after_a_code_update(tmp_path):
+    """The Streamlit Cloud failure: after an update, new app code met an old
+    in-memory copy of a module (ImportError). The demo entry must notice the
+    source changed and import the app's modules fresh."""
+    import os
+    import shutil
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    repo = Path(__file__).resolve().parents[1]
+    copy = tmp_path / "public"
+    shutil.copytree(repo / "src", copy / "src")
+    shutil.copy(repo / "streamlit_app.py", copy / "streamlit_app.py")
+    (copy / "demo_rides").mkdir()
+    views = copy / "src" / "gps_lap_timer" / "views.py"
+    script = f"""
+import sys, pathlib, os, time
+from streamlit.testing.v1 import AppTest
+entry = {str(copy / "streamlit_app.py")!r}
+views = pathlib.Path({str(views)!r})
+at = AppTest.from_file(entry, default_timeout=120).run()
+print("first run ok:", not at.exception)
+# Simulate the server being on the OLD code: views.py without a newer name...
+import gps_lap_timer.views as v
+del v.V_JUMPS
+# ...then new code arriving on disk (any source change).
+views.write_text(views.read_text(encoding="utf-8") + "\\n# updated\\n", encoding="utf-8")
+os.utime(views, ns=(time.time_ns(), time.time_ns() + 10**9))
+at = AppTest.from_file(entry, default_timeout=120).run()
+print("after update ok:", not at.exception)
+"""
+    env = {
+        k: v
+        for k, v in os.environ.items()
+        if not k.startswith(("GPS_LAP_TIMER", "LAP_TIMER", "PYTHONPATH"))
+    }
+    out = subprocess.run(
+        [sys.executable, "-I", "-c", script],
+        capture_output=True,
+        check=False,
+        text=True,
+        cwd=copy,
+        env=env,
+        timeout=300,
+    )
+    lines = out.stdout.strip().splitlines()
+    assert "first run ok: True" in lines, out.stdout + out.stderr
+    assert "after update ok: True" in lines, out.stdout + out.stderr
+
+
 def test_section_shows_passes(activities):
     at = run_app()
     at.session_state.sec_start = 100
