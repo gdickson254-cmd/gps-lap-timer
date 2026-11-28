@@ -160,23 +160,27 @@ def player_html(url: str, timeline: dict, start_t: float = 0.0) -> str:
              white-space: nowrap;">—</div>
         <div id="corner" style="color: #ffb347;"></div>
       </div>
+      <!-- Right: the map in the top-right corner, then temperature and heart
+           rate side by side underneath it (one line; if the map is narrow the
+           line extends to the left rather than wrapping). -->
       <div style="flex: 0 0 auto; width: clamp(84px, 26vw, 150px); display: flex;
            flex-direction: column; align-items: stretch; gap: 4px;">
-        <div style="display: flex; justify-content: flex-end; gap: 4px;
-             flex-wrap: wrap;">
-          <div id="temp" style="padding: 2px 8px; border-radius: 6px; display: none;
-               background: rgba(0,0,0,.6); font-weight: 700; white-space: nowrap;
-               font-size: clamp(10px, 2.2vw, 13px); color: #eee;"></div>
-          <div id="hr" style="padding: 2px 8px; border-radius: 6px;
-               background: rgba(0,0,0,.6); font-weight: 700; white-space: nowrap;
-               font-size: clamp(10px, 2.2vw, 13px);"></div>
-        </div>
         <svg id="map" viewBox="-0.05 -0.05 1.1 1.1" style="width: 100%;
              aspect-ratio: 1 / 1; background: rgba(0,0,0,.55); border-radius: 8px;">
           <polyline id="path" fill="none" stroke="#aaa" stroke-width="0.012"
                     stroke-linejoin="round" />
           <circle id="dot" r="0.035" fill="#e6007e" stroke="#fff" stroke-width="0.01" />
         </svg>
+        <div style="display: flex; justify-content: flex-end; gap: 4px;
+             flex-wrap: nowrap;">
+          <div id="temp" style="flex: 0 0 auto; padding: 2px 8px; border-radius: 6px;
+               display: none; background: rgba(0,0,0,.6); font-weight: 700;
+               white-space: nowrap; font-size: clamp(10px, 2.2vw, 13px);
+               color: #eee;"></div>
+          <div id="hr" style="flex: 0 0 auto; padding: 2px 8px; border-radius: 6px;
+               background: rgba(0,0,0,.6); font-weight: 700; white-space: nowrap;
+               font-size: clamp(10px, 2.2vw, 13px);"></div>
+        </div>
       </div>
     </div>
   </div>
