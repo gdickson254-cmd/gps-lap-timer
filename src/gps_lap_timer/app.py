@@ -30,6 +30,7 @@ if (
             "GPS_LAP_TIMER_TRACKS": str(_ROOT / "demo_tracks.json"),
             "GPS_LAP_TIMER_FOOD_DIR": str(_ROOT / "no-food-data"),
             "GPS_LAP_TIMER_DEMO_VIDEOS": str(_ROOT / "demo_videos" / "videos.json"),
+            "GPS_LAP_TIMER_WEATHER_CACHE": str(_ROOT / "demo_weather.json"),
             "LAP_TIMER_DATABASE_URL": "",
         }
     )
@@ -148,6 +149,7 @@ from gps_lap_timer.views import (
     V_VIDEO,
     VIEWS,
 )
+from gps_lap_timer.weather import ride_temperature
 
 LAP_COLOURS = px.colors.qualitative.Plotly
 ACTIVITIES_DIR = Path(
@@ -1401,7 +1403,11 @@ if view == V_VIDEO:
                 "from your watch's, so it was probably filmed on another bike. The "
                 "overlay shows *your* laps and speed."
             )
-        timeline = build_timeline(df, laps, ctimes, corners, info, lag, u)
+        try:
+            temp_c = ride_temperature(df)  # weather history at the track (cached)
+        except (OSError, ValueError):
+            temp_c = None
+        timeline = build_timeline(df, laps, ctimes, corners, info, lag, u, temp_c)
         first = next((c["t"] for c in timeline["chapters"]), 0.0)
         components.html(
             player_html(

@@ -28,8 +28,12 @@ def build_timeline(
     video: VideoInfo,
     lag: float,
     u: Units,
+    temp_c=None,
 ) -> dict:
-    """Everything the player needs, as plain lists (JSON-ready)."""
+    """Everything the player needs, as plain lists (JSON-ready).
+
+    `temp_c` is the air temperature (°C) at each of the ride's points, if known.
+    """
     vt = np.arange(0.0, video.duration_s, STEP_S)
     rt = video_to_ride(vt, video, ride, lag)
     t = ride["t"].to_numpy()
@@ -44,6 +48,10 @@ def build_timeline(
         bpm = ride["heart_rate"].astype(float).interpolate(limit_direction="both")
         hr[ok] = np.interp(rt[ok], t, bpm.to_numpy())
         hr_peak = float(bpm.max())
+    # Air temperature (weather history at the track), if known.
+    temp = np.full(len(vt), np.nan)
+    if temp_c is not None:
+        temp[ok] = u.temp_from_c(np.interp(rt[ok], t, np.asarray(temp_c, dtype=float)))
     x = np.full(len(vt), np.nan)
     y = np.full(len(vt), np.nan)
     x[ok] = np.interp(rt[ok], t, ride["x"].to_numpy())
@@ -116,6 +124,8 @@ def build_timeline(
         "speed": clean_list(speed, 1),
         "hr": clean_list(hr, 0),
         "hrPeak": hr_peak,
+        "temp": clean_list(temp, 0) if temp_c is not None else None,
+        "tempUnit": u.temp,
         "lap": lap_no.tolist(),
         "lapEl": clean_list(lap_el, 2),
         "corner": corner_at,
@@ -152,9 +162,15 @@ def player_html(url: str, timeline: dict, start_t: float = 0.0) -> str:
       </div>
       <div style="flex: 0 0 auto; width: clamp(84px, 26vw, 150px); display: flex;
            flex-direction: column; align-items: stretch; gap: 4px;">
-        <div id="hr" style="align-self: flex-end; padding: 2px 8px; border-radius: 6px;
-             background: rgba(0,0,0,.6); font-weight: 700; white-space: nowrap;
-             font-size: clamp(10px, 2.2vw, 13px);"></div>
+        <div style="display: flex; justify-content: flex-end; gap: 4px;
+             flex-wrap: wrap;">
+          <div id="temp" style="padding: 2px 8px; border-radius: 6px; display: none;
+               background: rgba(0,0,0,.6); font-weight: 700; white-space: nowrap;
+               font-size: clamp(10px, 2.2vw, 13px); color: #eee;"></div>
+          <div id="hr" style="padding: 2px 8px; border-radius: 6px;
+               background: rgba(0,0,0,.6); font-weight: 700; white-space: nowrap;
+               font-size: clamp(10px, 2.2vw, 13px);"></div>
+        </div>
         <svg id="map" viewBox="-0.05 -0.05 1.1 1.1" style="width: 100%;
              aspect-ratio: 1 / 1; background: rgba(0,0,0,.55); border-radius: 8px;">
           <polyline id="path" fill="none" stroke="#aaa" stroke-width="0.012"
@@ -195,6 +211,9 @@ function update() {{
     hrEl.style.display = '';
     hrEl.textContent = '♥ ' + Math.round(h) + ' bpm';
   }}
+  const tc = D.temp ? D.temp[i] : null, tEl = document.getElementById('temp');
+  if (tc === null || tc === undefined) {{ tEl.style.display = 'none'; }}
+  else {{ tEl.style.display = ''; tEl.textContent = '🌡 ' + Math.round(tc) + D.tempUnit; }}
   document.getElementById('corner').textContent = D.corner[i] || '';
   const dot = document.getElementById('dot');
   if (D.x[i] === null) {{ dot.style.display = 'none'; }}

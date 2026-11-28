@@ -12,6 +12,9 @@ wheels/
 # Your GoPro videos (huge, and personal): never in git
 videos/
 
+# Weather looked up for your rides (rebuilt as needed)
+weather_cache.json
+
 # Secrets: the database login lives here, never in git
 .env
 

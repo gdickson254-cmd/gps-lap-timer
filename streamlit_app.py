@@ -31,5 +31,7 @@ os.environ["GPS_LAP_TIMER_FOOD_DIR"] = str(ROOT / "no-food-data")
 os.environ["LAP_TIMER_DATABASE_URL"] = ""
 # Published demo clips: title, stream URL and the clip's GPS/accelerometer file.
 os.environ["GPS_LAP_TIMER_DEMO_VIDEOS"] = str(ROOT / "demo_videos" / "videos.json")
+# The demo ride day's air temperatures, saved ahead (the demo never looks any up).
+os.environ["GPS_LAP_TIMER_WEATHER_CACHE"] = str(ROOT / "demo_weather.json")
 
 runpy.run_path(str(ROOT / "src" / "gps_lap_timer" / "app.py"), run_name="__main__")

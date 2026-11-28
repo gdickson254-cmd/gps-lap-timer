@@ -20,6 +20,9 @@ def activities(tmp_path, monkeypatch):
     monkeypatch.setenv("LAP_TIMER_DATABASE_URL", "")
     # Never scan the real Downloads/Videos folders for GoPro files.
     monkeypatch.setenv("GPS_LAP_TIMER_VIDEOS", str(tmp_path / "videos"))
+    # No weather lookups from tests: an empty temporary cache, lookups off.
+    monkeypatch.setenv("GPS_LAP_TIMER_WEATHER", "off")
+    monkeypatch.setenv("GPS_LAP_TIMER_WEATHER_CACHE", str(tmp_path / "weather.json"))
     return tmp_path
 
 
