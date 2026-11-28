@@ -278,6 +278,23 @@ def test_timeline_puts_laps_and_corners_at_the_right_video_times(tmp_path):
     assert 5 < tl["speed"][i] < 40
     page = player_html("http://127.0.0.1:1/v/x", tl)
     assert "<video" in page and "requestAnimationFrame" in page
+    assert all(h is None for h in tl["hr"]) and tl["hrPeak"] is None  # no HR here
+
+
+def test_heart_rate_follows_the_video(tmp_path):
+    start = datetime(2026, 11, 15, 19, 55, 0, tzinfo=UTC)
+    ride = ride_at(start)
+    # Heart rate climbing steadily through the ride: 100 bpm + 0.2 bpm a second.
+    ride = ride.assign(heart_rate=100 + 0.2 * ride["t"])
+    write_gopro_mp4(tmp_path / "v.mp4", start, ride)
+    v = read_video(tmp_path / "v.mp4")
+    laps, _ = timed(ride)
+    tl = build_timeline(ride, laps, pd.DataFrame(), [], v, 0.0, US)
+    i = int(60 / tl["step"])  # one minute into the video = one minute into the ride
+    assert tl["hr"][i] == pytest.approx(112, abs=1)
+    assert tl["hrPeak"] == pytest.approx(ride["heart_rate"].max())
+    page = player_html("http://127.0.0.1:1/v/x", tl)
+    assert 'id="hr"' in page and "bpm" in page
 
 
 # ------------------------------------------------------------------ server

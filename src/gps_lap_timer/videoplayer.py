@@ -36,6 +36,14 @@ def build_timeline(
     ok = ~np.isnan(rt)
     speed = np.full(len(vt), np.nan)
     speed[ok] = u.speed_from_kmh(np.interp(rt[ok], t, ride["speed_kmh"].to_numpy()))
+    # Heart rate (from the watch) and how hard that is relative to this ride's
+    # peak: the colour of the heart in the overlay.
+    hr = np.full(len(vt), np.nan)
+    hr_peak = None
+    if "heart_rate" in ride and ride["heart_rate"].notna().mean() > 0.5:
+        bpm = ride["heart_rate"].astype(float).interpolate(limit_direction="both")
+        hr[ok] = np.interp(rt[ok], t, bpm.to_numpy())
+        hr_peak = float(bpm.max())
     x = np.full(len(vt), np.nan)
     y = np.full(len(vt), np.nan)
     x[ok] = np.interp(rt[ok], t, ride["x"].to_numpy())
@@ -106,6 +114,8 @@ def build_timeline(
     return {
         "step": STEP_S,
         "speed": clean_list(speed, 1),
+        "hr": clean_list(hr, 0),
+        "hrPeak": hr_peak,
         "lap": lap_no.tolist(),
         "lapEl": clean_list(lap_el, 2),
         "corner": corner_at,
@@ -131,6 +141,7 @@ def player_html(url: str, timeline: dict, start_t: float = 0.0) -> str:
          pointer-events: none; min-width: 170px;">
       <div id="lap" style="font-weight: 700;">—</div>
       <div id="speed" style="font-size: 26px; font-weight: 800;">—</div>
+      <div id="hr" style="font-size: 18px; font-weight: 700;"></div>
       <div id="corner" style="color: #ffb347;"></div>
     </div>
     <svg id="map" viewBox="-0.05 -0.05 1.1 1.1" style="position: absolute; right: 10px;
@@ -162,6 +173,15 @@ function update() {{
   const s = D.speed[i];
   document.getElementById('speed').textContent =
     (s === null ? '—' : Math.round(s)) + ' ' + D.unit;
+  const h = D.hr[i], hrEl = document.getElementById('hr');
+  if (h === null || h === undefined) {{ hrEl.textContent = ''; }}
+  else {{
+    // Effort relative to this ride's peak heart rate: blue easy ... red near the peak.
+    const f = D.hrPeak ? h / D.hrPeak : 0;
+    hrEl.style.color = f >= 0.95 ? '#ff4d4d' : f >= 0.88 ? '#ff9f43'
+      : f >= 0.80 ? '#ffd93d' : f >= 0.70 ? '#6bcB77' : '#74b9ff';
+    hrEl.textContent = '♥ ' + Math.round(h) + ' bpm';
+  }}
   document.getElementById('corner').textContent = D.corner[i] || '';
   const dot = document.getElementById('dot');
   if (D.x[i] === null) {{ dot.style.display = 'none'; }}
