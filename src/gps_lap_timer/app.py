@@ -47,7 +47,14 @@ from branca.colormap import LinearColormap
 from gpxpy.gpx import GPXException
 from streamlit_folium import st_folium
 
-from gps_lap_timer.airtime import find_airtime, group_jumps, place_jumps
+from gps_lap_timer.airtime import (
+    JUMP_TYPES,
+    find_airtime,
+    group_jumps,
+    jump_shape,
+    place_jumps,
+    suggest_type,
+)
 from gps_lap_timer.analysis import Settings, analyse, settings_for
 from gps_lap_timer.body import has_hr, hr_band_minutes, lap_body
 from gps_lap_timer.coach import (
@@ -136,6 +143,7 @@ from gps_lap_timer.views import (
     V_HISTORY,
     V_JUMPS,
     V_LINES,
+    V_PROFILE,
     V_STARTS,
     V_VIDEO,
     VIEWS,
@@ -1421,6 +1429,28 @@ def video_airtime(path: str, mtime: float, _info: VideoInfo) -> pd.DataFrame:
     return find_airtime(_info)
 
 
+def ride_jumps() -> tuple[pd.DataFrame, pd.DataFrame, set, dict]:
+    """Jumps on this ride from its synced GoPro video(s): (jumps, per-lap
+    airtimes, filmed lap numbers, {jump: shape}). Shared by the Jumps and Track
+    profile views."""
+    placed_all, filmed = [], set()
+    for k, (info, lag) in enumerate(synced):
+        airs = video_airtime(str(info.path), info.path.stat().st_mtime, info)
+        placed_all.append(place_jumps(airs, info, df, lag, laps).assign(video_idx=k))
+        for r in laps.itertuples():
+            ends = ride_to_video(np.array([r.start_s, r.end_s]), info, df, lag)
+            if not np.isnan(ends).any():
+                filmed.add(int(r.lap))
+    placed = pd.concat(placed_all, ignore_index=True) if placed_all else pd.DataFrame()
+    jumps, per = group_jumps(placed, len(filmed))
+    shapes = {}
+    for j in jumps.itertuples() if not jumps.empty else []:
+        runs = per[per["jump"] == j.jump]
+        k = int(runs["video_idx"].mode().iloc[0])  # the video with most runs of it
+        shapes[int(j.jump)] = jump_shape(synced[k][0], runs[runs["video_idx"] == k])
+    return jumps, per, filmed, shapes
+
+
 if view == V_JUMPS:
     if not synced:
         st.info(
@@ -1429,19 +1459,7 @@ if view == V_JUMPS:
             "the ground and land. Your watch alone can't measure it."
         )
     else:
-        placed_all = []
-        filmed_laps = set()
-        for info, lag in synced:
-            airs = video_airtime(str(info.path), info.path.stat().st_mtime, info)
-            placed_all.append(place_jumps(airs, info, df, lag, laps))
-            for r in laps.itertuples():
-                ends = ride_to_video(np.array([r.start_s, r.end_s]), info, df, lag)
-                if not np.isnan(ends).any():
-                    filmed_laps.add(int(r.lap))
-        placed = (
-            pd.concat(placed_all, ignore_index=True) if placed_all else pd.DataFrame()
-        )
-        jumps, per_lap = group_jumps(placed, len(filmed_laps))
+        jumps, per_lap, filmed_laps, _shapes = ride_jumps()
         if jumps.empty:
             st.info("No regular jumps found on the filmed laps of this ride.")
         else:
@@ -1608,6 +1626,281 @@ if view == V_JUMPS:
                 "after. Small bumps under 0.2 s aren't counted, and jumps are only listed "
                 "if you hit them on at least a third of the filmed laps."
             )
+
+
+# ---------------------------------------------------------------- track profile
+JUMP_ICON = {
+    "Tabletop": "T",
+    "Double": "D",
+    "Triple": "3",
+    "Step-up": "↑",
+    "Step-down": "↓",
+    "Single / kicker": "S",
+    "Roller / crest": "R",
+    "Not sure": "?",
+}
+
+
+def saved_jump_type(track: dict | None, lap_dist_m: float) -> str | None:
+    """The rider's own call for the jump nearest this spot (within 15 m), if any."""
+    best = None
+    for item in (track or {}).get("jump_types", []):
+        gap = abs(item["lap_dist_m"] - lap_dist_m)
+        if gap <= 15 and (best is None or gap < best[0]):
+            best = (gap, item["type"])
+    return best[1] if best else None
+
+
+if view == V_PROFILE:
+    st.subheader("Track profile")
+    if ref_lap is None:
+        st.info("The track profile needs at least one clean lap.")
+    else:
+        track = st.session_state.get("track")
+        ref_pts = lap_points(df, ref_lap)
+
+        def lap_dist_of(idx: int) -> float:
+            k = np.argmin(
+                np.hypot(ref_pts["x"] - df["x"][idx], ref_pts["y"] - df["y"][idx])
+            )
+            return float(ref_pts["lap_dist"].iloc[k])
+
+        features = []  # one row per corner / jump, in lap order
+        if corners and not ctimes.empty:
+            summ = corner_summary(ctimes).set_index("corner")
+            for c in corners:
+                s = summ.loc[c.number] if c.number in summ.index else None
+                features.append(
+                    {
+                        "at_m": lap_dist_of(c.apex_idx),
+                        "name": f"C{c.number}",
+                        "what": f"Corner · {c.label}",
+                        "numbers": (
+                            f"best {s['best_s']:.2f}s, avg {s['avg_s']:.2f}s · slowest "
+                            f"{u.speed_from_kmh(s['avg_min_kmh']):.0f} {u.speed} avg"
+                        )
+                        if s is not None
+                        else "",
+                        "lat": c.lat,
+                        "lon": c.lon,
+                        "kind": "corner",
+                    }
+                )
+        jump_rows = []
+        if synced:
+            jumps, _per, filmed_laps, shapes = ride_jumps()
+            for j in jumps.itertuples() if not jumps.empty else []:
+                shape = shapes.get(int(j.jump), {})
+                suggested, why = suggest_type(
+                    shape,
+                    j.avg_air_s,
+                    length=lambda m: f"{u.short_from_m(m):.1f} {u.short}",
+                )
+                mine = saved_jump_type(track, j.lap_dist)
+                jtype = mine or suggested
+                jump_rows.append(
+                    {
+                        "jump": int(j.jump),
+                        "at_m": float(j.lap_dist),
+                        "suggested": suggested,
+                        "why": why,
+                        "type": jtype,
+                        "yours": mine is not None,
+                    }
+                )
+                dh = shape.get("landing_dh_m")
+                features.append(
+                    {
+                        "at_m": float(j.lap_dist),
+                        "name": f"J{j.jump}",
+                        "what": f"Jump · {jtype}" + ("" if mine else " (suggested)"),
+                        "numbers": (
+                            f"air {j.avg_air_s:.2f}s avg, {j.best_air_s:.2f}s best · "
+                            f"take-off {u.speed_from_kmh(j.avg_takeoff_kmh):.0f} {u.speed}"
+                            f" · landing {j.avg_landing_g:.1f} g"
+                            + (
+                                f" · lands {u.short_from_m(abs(dh)):.0f} {u.short} "
+                                f"{'higher' if dh > 0 else 'lower'}"
+                                if dh is not None and abs(dh) >= 0.3
+                                else ""
+                            )
+                        ),
+                        "lat": float(j.lat),
+                        "lon": float(j.lon),
+                        "kind": "jump",
+                        "icon": JUMP_ICON.get(jtype, "?"),
+                    }
+                )
+        features.sort(key=lambda f: f["at_m"])
+        lap_len = float(ref_pts["lap_dist"].iloc[-1])
+        p1, p2, p3 = st.columns(3)
+        p1.metric("Lap length", f"{u.short_from_m(lap_len):,.0f} {u.short}")
+        p2.metric("Corners", len(corners))
+        p3.metric(
+            "Jumps",
+            len(jump_rows) if synced else "—",
+            help="Found from a GoPro on your bike (its accelerometer). "
+            "Without video, jumps can't be detected.",
+        )
+
+        a, b = st.columns([3, 2])
+        with a:
+            pm = folium.Map(
+                location=[ref_pts["lat"].mean(), ref_pts["lon"].mean()],
+                zoom_start=17,
+                tiles="OpenStreetMap",
+            )
+            folium.PolyLine(
+                ref_pts[["lat", "lon"]].to_numpy().tolist(), color="#555", weight=4
+            ).add_to(pm)
+            folium.PolyLine(
+                gate_latlon(df, gate),
+                color="red",
+                weight=7,
+                tooltip="Start/finish line",
+            ).add_to(pm)
+            for f in features:
+                corner_marker(
+                    f["name"][1:] if f["kind"] == "corner" else f["icon"],
+                    "#ff8c00" if f["kind"] == "corner" else "#1f77b4",
+                    f"<b>{f['name']}</b> {f['what']}<br>{f['numbers']}",
+                    f["lat"],
+                    f["lon"],
+                ).add_to(pm)
+            pm.fit_bounds(
+                [
+                    [ref_pts["lat"].min(), ref_pts["lon"].min()],
+                    [ref_pts["lat"].max(), ref_pts["lon"].max()],
+                ]
+            )
+            st_folium(
+                pm, height=420, use_container_width=True, returned_objects=[], key="pm"
+            )
+            st.caption(
+                "Orange = corners (numbered), blue = jumps: T tabletop, D double, "
+                "↑ step-up, ↓ step-down, R roller, S single. Hover for details."
+            )
+        with b:
+            st.dataframe(
+                pd.DataFrame(
+                    {
+                        f"Into lap ({u.short})": [
+                            round(float(u.short_from_m(f["at_m"]))) for f in features
+                        ],
+                        "": [f["name"] for f in features],
+                        "What": [f["what"] for f in features],
+                        "Numbers": [f["numbers"] for f in features],
+                    }
+                ),
+                hide_index=True,
+                width="stretch",
+                height=420,
+            )
+
+        if has_altitude(df) and len(clean) >= 2:
+            tp = track_profile(df, clean, ref_lap)
+            ef = go.Figure()
+            ef.add_scatter(
+                x=u.short_from_m(tp["lap_dist"]),
+                y=u.short_from_m(tp["alt_m"] - tp["alt_m"].min()),
+                fill="tozeroy",
+                line={"color": "#888"},
+                name="Track height",
+                hovertemplate=f"%{{x:.0f}} {u.short} into lap: %{{y:.1f}} {u.short} "
+                "up<extra></extra>",
+            )
+            ef.update_layout(
+                title="Height around the lap (from the watch, averaged over your laps)",
+                xaxis_title=f"Distance into lap ({u.short})",
+                yaxis_title=f"Height ({u.short})",
+                height=300,
+                margin=CHART_MARGIN,
+                showlegend=False,
+                shapes=[
+                    {
+                        "type": "line",
+                        "x0": float(u.short_from_m(f["at_m"])),
+                        "x1": float(u.short_from_m(f["at_m"])),
+                        "yref": "paper",
+                        "y0": 0,
+                        "y1": 1,
+                        "line": {
+                            "color": "#ff8c00" if f["kind"] == "corner" else "#1f77b4",
+                            "dash": "dot",
+                            "width": 1,
+                        },
+                    }
+                    for f in features
+                ],
+                annotations=[
+                    {
+                        "x": float(u.short_from_m(f["at_m"])),
+                        "y": 1,
+                        "yref": "paper",
+                        "text": f["name"],
+                        "showarrow": False,
+                        "yanchor": "bottom",
+                        "font": {
+                            "color": "#ff8c00" if f["kind"] == "corner" else "#1f77b4"
+                        },
+                    }
+                    for f in features
+                ],
+            )
+            st.plotly_chart(crosshair(ef), width="stretch")
+
+        if jump_rows:
+            st.markdown("**Jump types**")
+            st.caption(
+                "Suggested from each jump's shape, measured by the GoPro's GPS height "
+                "averaged over your laps: the face, and where you land compared with "
+                "the lip (higher = step-up, lower = step-down). A tabletop and a "
+                "double both land about level with the lip, so those are suggested "
+                "as tabletop: correct any that are wrong."
+            )
+            table = pd.DataFrame(
+                {
+                    "Jump": [f"J{r['jump']}" for r in jump_rows],
+                    f"Into lap ({u.short})": [
+                        round(float(u.short_from_m(r["at_m"]))) for r in jump_rows
+                    ],
+                    "Suggested": [r["suggested"] for r in jump_rows],
+                    "Why": [r["why"] for r in jump_rows],
+                    "Type": [r["type"] for r in jump_rows],
+                }
+            )
+            if DEMO or not track:
+                st.dataframe(table, hide_index=True, width="stretch")
+                if not DEMO:
+                    st.caption(
+                        "Save this track (sidebar) to record your own jump types."
+                    )
+            else:
+                edited = st.data_editor(
+                    table,
+                    hide_index=True,
+                    width="stretch",
+                    disabled=["Jump", f"Into lap ({u.short})", "Suggested", "Why"],
+                    column_config={
+                        "Type": st.column_config.SelectboxColumn(
+                            "Your call", options=JUMP_TYPES, required=True
+                        )
+                    },
+                    key=f"jump_types_{file_id}",
+                )
+                if st.button("💾 Save jump types to this track"):
+                    track = dict(track)
+                    track["jump_types"] = [
+                        {"lap_dist_m": round(r["at_m"], 1), "type": t}
+                        for r, t in zip(jump_rows, edited["Type"], strict=True)
+                    ]
+                    save_track(track)
+                    st.session_state.track = track
+                    st.success(
+                        f"Saved jump types for {track['name']}: they'll be used on "
+                        "every ride at this track."
+                    )
+                    st.rerun()
 
 
 # ---------------------------------------------------------------- compare days

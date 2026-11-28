@@ -3,7 +3,9 @@
 Built on synthetic GoPro files (see test_video.write_gopro_mp4).
 """
 
+import math
 from datetime import UTC, datetime
+from pathlib import Path
 
 import numpy as np
 import pandas as pd
@@ -103,6 +105,70 @@ def test_saved_summary_says_which_gps(tmp_path):
     s = Settings(gate_idx=50)
     assert ride_summary(watch, analyse(watch, s, None))["gps_source"] == "watch"
     assert ride_summary(fused, analyse(fused, s, None))["gps_source"] == "gopro+watch"
+
+
+# ------------------------------------------------------------------ jump types
+@pytest.mark.parametrize(
+    ("landing_dh", "face", "drop_after", "air", "expect"),
+    [
+        (0.9, 3.4, 0.6, 0.83, "Step-up"),
+        (-1.0, 0.7, 1.8, 0.61, "Step-down"),
+        (-0.46, 0.7, 3.8, 0.36, "Step-down"),  # lands onto a downhill
+        (-0.34, 0.1, 2.4, 0.29, "Roller / crest"),  # no face, short float
+        (-0.2, 2.1, 1.9, 0.52, "Tabletop"),  # level landing: tabletop or double
+        (0.25, 4.3, 0.6, 0.73, "Tabletop"),
+    ],
+)
+def test_jump_type_suggestions(landing_dh, face, drop_after, air, expect):
+    from gps_lap_timer.airtime import suggest_type
+
+    shape = {
+        "landing_dh_m": landing_dh,
+        "face_m": face,
+        "drop_after_m": drop_after,
+        "flight_m": 8.0,
+    }
+    kind, why = suggest_type(shape, air)
+    assert kind == expect and why
+    assert suggest_type({}, 0.5)[0] == "Not sure"
+
+
+def test_jump_shape_sees_a_step_up():
+    """A straight run: flat, a 2 m face up to the lip, a 9 m flight, landing on a
+    plateau 1 m higher than the lip. Measured from the camera's GPS height."""
+    from gps_lap_timer.airtime import jump_shape, suggest_type
+    from gps_lap_timer.gopro import VideoInfo
+
+    speed = 12.0  # m/s
+    t = np.arange(0, 20, 0.1)
+    d = speed * t
+    lip = 120.0  # metres along the run
+    # Flat, then a 2 m face up to the lip; under the flight the ground stays at
+    # lip height, and from 8 m on it's a plateau 1 m above the lip.
+    ground = np.select(
+        [d < lip - 10, d <= lip, d < lip + 8],
+        [0.0, (d - (lip - 10)) * 0.2, 2.0],
+        default=3.0,
+    )
+    cos0 = math.cos(math.radians(41.0))
+    gps = pd.DataFrame(
+        {
+            "video_t": t,
+            "utc": pd.Timestamp("2026-11-15T20:00:00Z") + pd.to_timedelta(t, unit="s"),
+            "lat": 41.0 + 0 * d,
+            "lon": -92.0 + np.degrees(d / (6_371_000 * cos0)),
+            "alt_m": 230 + ground,
+            "speed_ms": speed,
+        }
+    )
+    video = VideoInfo(Path("x"), 20.0, None, True, gps)
+    takeoff_t = lip / speed
+    runs = pd.DataFrame({"video_t": [takeoff_t] * 3, "air_s": [0.75] * 3})
+    shape = jump_shape(video, runs)
+    assert shape["flight_m"] == pytest.approx(9.0, abs=0.5)
+    assert shape["face_m"] == pytest.approx(2.0, abs=0.3)
+    assert shape["landing_dh_m"] == pytest.approx(1.0, abs=0.2)
+    assert suggest_type(shape, 0.75)[0] == "Step-up"
 
 
 # ------------------------------------------------------------------ airtime

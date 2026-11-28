@@ -98,6 +98,88 @@ def place_jumps(
     return pd.DataFrame(rows, columns=cols)
 
 
+JUMP_TYPES = [
+    "Tabletop",
+    "Double",
+    "Triple",
+    "Step-up",
+    "Step-down",
+    "Single / kicker",
+    "Roller / crest",
+    "Not sure",
+]
+
+
+def jump_shape(video: VideoInfo, runs: pd.DataFrame, span_m: float = 30.0) -> dict:
+    """A jump's shape from the camera's GPS height, averaged over every run.
+
+    `runs` are one jump's airtimes from this video (video_t, air_s). Heights are
+    relative to the take-off lip, by distance along the track from it. While
+    airborne the camera follows the flight arc, so the useful parts are the
+    approach (the face) and where the landing is relative to the lip. Averaging
+    many laps cancels most of the GPS height noise.
+    """
+    g = video.gps
+    if g.empty or runs.empty:
+        return {}
+    lat0 = np.radians(g["lat"].iloc[0])
+    x = np.radians(g["lon"] - g["lon"].iloc[0]) * 6_371_000 * np.cos(lat0)
+    y = np.radians(g["lat"] - g["lat"].iloc[0]) * 6_371_000
+    dist = np.r_[0.0, np.cumsum(np.hypot(np.diff(x), np.diff(y)))]
+    vt = g["video_t"].to_numpy()
+    alt = g["alt_m"].to_numpy()
+    grid = np.arange(-span_m, span_m + 0.01, 1.0)
+    profiles, landings = [], []
+    for r in runs.itertuples():
+        d0 = np.interp(r.video_t, vt, dist)
+        profiles.append(np.interp(d0 + grid, dist, alt) - np.interp(d0, dist, alt))
+        landings.append(np.interp(r.video_t + r.air_s, vt, dist) - d0)
+    prof = np.mean(profiles, axis=0)
+    flight = float(np.mean(landings))
+    land_h = float(np.interp(flight, grid, prof))
+    before = prof[(grid >= -span_m) & (grid <= -2)]
+    after = prof[(grid >= flight) & (grid <= flight + 20)]
+    return {
+        "flight_m": flight,
+        "face_m": float(-before.min()) if len(before) else 0.0,  # rise up to the lip
+        "landing_dh_m": land_h,  # + means the landing is higher than the lip
+        "drop_after_m": float(land_h - after.min()) if len(after) else 0.0,
+        "runs": len(runs),
+        "grid_m": grid,
+        "height_m": prof,
+    }
+
+
+def suggest_type(
+    shape: dict, avg_air_s: float, length=lambda m: f"{m:.1f} m"
+) -> tuple[str, str]:
+    """Suggested jump type and the reason, from the measured shape.
+
+    Height alone can't tell a tabletop from a double (both land about level
+    with the lip; the difference is a gap you can only see), so those are
+    suggested as tabletop for the rider to correct. `length` formats a
+    distance in metres for the reason text (so it can follow display units).
+    """
+    if not shape:
+        return "Not sure", "no camera GPS height for this jump"
+    dh, face = shape["landing_dh_m"], shape["face_m"]
+    if dh >= 0.5:
+        return "Step-up", f"lands {length(dh)} higher than the lip"
+    if face < 0.5 and avg_air_s < 0.35:
+        return "Roller / crest", f"no real face ({length(face)}), short float"
+    if dh <= -0.8:
+        return "Step-down", f"lands {length(-dh)} lower than the lip"
+    if dh <= -0.3 and shape["drop_after_m"] >= 2.5:
+        return (
+            "Step-down",
+            f"lands onto a downhill ({length(shape['drop_after_m'])} drop)",
+        )
+    return "Tabletop", (
+        f"lands about level with the lip ({'+' if dh >= 0 else '−'}{length(abs(dh))}) "
+        f"after {length(shape['flight_m'])}: tabletop or double"
+    )
+
+
 def group_jumps(
     placed: pd.DataFrame, laps_filmed: int
 ) -> tuple[pd.DataFrame, pd.DataFrame]:

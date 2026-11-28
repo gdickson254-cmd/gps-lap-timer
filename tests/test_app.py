@@ -432,6 +432,52 @@ print("after update ok:", not at.exception)
     assert "after update ok: True" in lines, out.stdout + out.stderr
 
 
+def test_track_profile_lists_corners_and_jumps_and_saves_your_calls(activities):
+    import json
+    from datetime import UTC, datetime
+
+    from test_gopro_data import jumps_at
+    from test_video import ride_at, write_gopro_mp4
+
+    from gps_lap_timer.loader import to_ride_csv
+
+    start = datetime(2026, 11, 15, 19, 55, 0, tzinfo=UTC)
+    ride = ride_at(start, laps=5)
+    (activities / "2026-11-15_test-ride.csv").write_text(
+        to_ride_csv(ride[["time", "lat", "lon"]])
+    )
+    (activities / "videos").mkdir()
+    write_gopro_mp4(
+        activities / "videos" / "GX010001.MP4",
+        start,
+        ride,
+        accel=jumps_at([15.0, 40.0], 60.0),
+    )
+    at = show(run_app(), "Track profile")
+    assert not at.exception
+    assert next(m for m in at.metric if m.label == "Corners").value == "4"
+    assert int(next(m for m in at.metric if m.label == "Jumps").value) >= 1
+    features = next(d for d in at.dataframe if "What" in d.value.columns).value
+    kinds = " ".join(features["What"])
+    assert "Corner" in kinds and "Jump" in kinds
+    # In lap order.
+    col = next(c for c in features.columns if c.startswith("Into lap"))
+    assert features[col].is_monotonic_increasing
+    # Without a saved track the types are shown but can't be saved.
+    assert any("Save this track" in c.value for c in at.caption)
+
+    # Save the track, then record your own call for the first jump.
+    at.sidebar.text_input[0].input("Test MX").run()
+    next(b for b in at.sidebar.button if "Save track" in b.label).click().run()
+    show(at, "Track profile")
+    assert any("Save jump types" in b.label for b in at.button)  # editable now
+    saved = json.loads((activities / "tracks.json").read_text())["tracks"][0]
+    assert "jump_types" not in saved
+    next(b for b in at.button if "Save jump types" in b.label).click().run()
+    saved = json.loads((activities / "tracks.json").read_text())["tracks"][0]
+    assert saved["jump_types"] and all(t["type"] for t in saved["jump_types"])
+
+
 def test_section_shows_passes(activities):
     at = run_app()
     at.session_state.sec_start = 100
