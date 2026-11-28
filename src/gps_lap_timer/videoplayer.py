@@ -136,21 +136,33 @@ def player_html(url: str, timeline: dict, start_t: float = 0.0) -> str:
            style="width: 100%; display: block; max-height: 520px;">
       <source src="{html.escape(url)}" type="video/mp4">
     </video>
-    <div id="hud" style="position: absolute; top: 10px; left: 10px; padding: 8px 12px;
-         background: rgba(0,0,0,.6); border-radius: 8px; font-size: 15px; line-height: 1.4;
-         pointer-events: none; min-width: 170px;">
-      <div id="lap" style="font-weight: 700;">—</div>
-      <div id="speed" style="font-size: 26px; font-weight: 800;">—</div>
-      <div id="hr" style="font-size: 18px; font-weight: 700;"></div>
-      <div id="corner" style="color: #ffb347;"></div>
+    <!-- One row across the top: lap/speed box on the left, heart rate + map on
+         the right. They share the width and shrink on narrow screens (sizes
+         use the player's width), so they never overlap. -->
+    <div style="position: absolute; top: 8px; left: 8px; right: 8px; display: flex;
+         justify-content: space-between; align-items: flex-start; gap: 8px;
+         pointer-events: none;">
+      <div id="hud" style="flex: 0 1 auto; max-width: 60%; padding: 6px 10px;
+           background: rgba(0,0,0,.6); border-radius: 8px; line-height: 1.35;
+           font-size: clamp(11px, 2.6vw, 15px);">
+        <div id="lap" style="font-weight: 700; white-space: nowrap;">—</div>
+        <div id="speed" style="font-size: clamp(16px, 5vw, 26px); font-weight: 800;
+             white-space: nowrap;">—</div>
+        <div id="corner" style="color: #ffb347;"></div>
+      </div>
+      <div style="flex: 0 0 auto; width: clamp(84px, 26vw, 150px); display: flex;
+           flex-direction: column; align-items: stretch; gap: 4px;">
+        <div id="hr" style="align-self: flex-end; padding: 2px 8px; border-radius: 6px;
+             background: rgba(0,0,0,.6); font-weight: 700; white-space: nowrap;
+             font-size: clamp(10px, 2.2vw, 13px);"></div>
+        <svg id="map" viewBox="-0.05 -0.05 1.1 1.1" style="width: 100%;
+             aspect-ratio: 1 / 1; background: rgba(0,0,0,.55); border-radius: 8px;">
+          <polyline id="path" fill="none" stroke="#aaa" stroke-width="0.012"
+                    stroke-linejoin="round" />
+          <circle id="dot" r="0.035" fill="#e6007e" stroke="#fff" stroke-width="0.01" />
+        </svg>
+      </div>
     </div>
-    <svg id="map" viewBox="-0.05 -0.05 1.1 1.1" style="position: absolute; right: 10px;
-         top: 10px; width: 150px; height: 150px; background: rgba(0,0,0,.55);
-         border-radius: 8px; pointer-events: none;">
-      <polyline id="path" fill="none" stroke="#aaa" stroke-width="0.012"
-                stroke-linejoin="round" />
-      <circle id="dot" r="0.035" fill="#e6007e" stroke="#fff" stroke-width="0.01" />
-    </svg>
   </div>
   <div id="chapters" style="margin-top: 8px; max-height: 210px; overflow-y: auto;
        font-size: 13px; color: #ddd;"></div>
@@ -174,12 +186,13 @@ function update() {{
   document.getElementById('speed').textContent =
     (s === null ? '—' : Math.round(s)) + ' ' + D.unit;
   const h = D.hr[i], hrEl = document.getElementById('hr');
-  if (h === null || h === undefined) {{ hrEl.textContent = ''; }}
+  if (h === null || h === undefined) {{ hrEl.textContent = ''; hrEl.style.display = 'none'; }}
   else {{
     // Effort relative to this ride's peak heart rate: blue easy ... red near the peak.
     const f = D.hrPeak ? h / D.hrPeak : 0;
     hrEl.style.color = f >= 0.95 ? '#ff4d4d' : f >= 0.88 ? '#ff9f43'
       : f >= 0.80 ? '#ffd93d' : f >= 0.70 ? '#6bcB77' : '#74b9ff';
+    hrEl.style.display = '';
     hrEl.textContent = '♥ ' + Math.round(h) + ' bpm';
   }}
   document.getElementById('corner').textContent = D.corner[i] || '';
