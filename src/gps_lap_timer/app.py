@@ -1450,8 +1450,8 @@ if view == V_VIDEO:
             "lap with a 2-second run-up; hover a corner button for its time and speeds."
             + (
                 f" The gear (bottom right) is worked out from the engine sound and "
-                f"speed for a {GEAR_BIKE.name}; it's left blank in the air, with the "
-                "clutch in, or when the engine can't be heard."
+                f"speed for a {GEAR_BIKE.name}. In the air, with the clutch in, or "
+                "when the engine can't be heard, it shows the last gear heard, dimmed."
                 if gears_seen is not None
                 else ""
             )

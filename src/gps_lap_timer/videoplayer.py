@@ -196,10 +196,13 @@ def player_html(url: str, timeline: dict, start_t: float = 0.0) -> str:
       </svg>
     </div>
     <!-- Gear (heard in the engine sound), bottom right, above the controls bar. -->
-    <div id="gear" style="position: absolute; right: 8px; bottom: 64px; display: none;
-         padding: 3px 10px; border-radius: 8px; background: rgba(0,0,0,.6);
-         font-weight: 800; white-space: nowrap; pointer-events: none;
-         font-size: clamp(12px, 3vw, 18px);"></div>
+    <div style="position: absolute; right: 8px; bottom: 64px; min-width: 3.2em;
+         padding: 3px 8px 4px; border-radius: 8px; background: rgba(0,0,0,.6);
+         text-align: center; pointer-events: none; line-height: 1.15;
+         font-size: clamp(10px, 2.2vw, 13px);">
+      <div style="font-weight: 600; color: #bbb;">Gear:</div>
+      <div id="gear" style="font-weight: 800; font-size: clamp(16px, 4.5vw, 24px);">—</div>
+    </div>
   </div>
   <div id="chapters" style="margin-top: 8px; max-height: 210px; overflow-y: auto;
        font-size: 13px; color: #ddd;"></div>
@@ -207,6 +210,9 @@ def player_html(url: str, timeline: dict, start_t: float = 0.0) -> str:
 <script>
 const D = {data};
 const v = document.getElementById('v');
+// The last gear heard at or before each moment (so seeking back works too).
+const lastGear = [];
+(D.gear || []).reduce((last, g, k) => (lastGear[k] = g || last), null);
 document.getElementById('path').setAttribute('points',
   D.path.map(p => p[0] + ',' + p[1]).join(' '));
 function fmt(s) {{
@@ -236,11 +242,11 @@ function update() {{
   if (tc === null || tc === undefined) {{ tEl.style.display = 'none'; }}
   else {{ tEl.style.display = ''; tEl.textContent = '🌡 ' + Math.round(tc) + D.tempUnit; }}
   const g = D.gear ? D.gear[i] : null, gEl = document.getElementById('gear');
-  if (!g) {{ gEl.style.display = 'none'; }}
-  else {{
-    gEl.style.display = '';
-    gEl.textContent = (['', '1st', '2nd', '3rd', '4th', '5th', '6th'][g] || g) + ' gear';
-  }}
+  // Always shown: the gear heard now, or (dimmed) the last one heard while it
+  // can't be told (in the air, clutch in…); a dash only before the first.
+  const lg = lastGear[i];
+  gEl.textContent = g ? String(g) : (lg ? String(lg) : '—');
+  gEl.style.opacity = g ? '1' : '0.55';
   document.getElementById('corner').textContent = D.corner[i] || '';
   const dot = document.getElementById('dot');
   if (D.x[i] === null) {{ dot.style.display = 'none'; }}
