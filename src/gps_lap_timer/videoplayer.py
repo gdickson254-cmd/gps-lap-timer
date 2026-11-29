@@ -29,10 +29,12 @@ def build_timeline(
     lag: float,
     u: Units,
     temp_c=None,
+    gears: pd.DataFrame | None = None,
 ) -> dict:
     """Everything the player needs, as plain lists (JSON-ready).
 
     `temp_c` is the air temperature (°C) at each of the ride's points, if known.
+    `gears` is the gear heard in the video's sound (gears.gear_track), if known.
     """
     vt = np.arange(0.0, video.duration_s, STEP_S)
     rt = video_to_ride(vt, video, ride, lag)
@@ -52,6 +54,17 @@ def build_timeline(
     temp = np.full(len(vt), np.nan)
     if temp_c is not None:
         temp[ok] = u.temp_from_c(np.interp(rt[ok], t, np.asarray(temp_c, dtype=float)))
+    # Gear: on the video's own clock (it comes from the same file's sound).
+    gear = None
+    if gears is not None and not gears.empty:
+        gt = gears["video_t"].to_numpy(float)
+        near = np.clip(np.searchsorted(gt, vt), 1, len(gt) - 1)
+        near = np.where(
+            np.abs(gt[near - 1] - vt) <= np.abs(gt[near] - vt), near - 1, near
+        )
+        g = gears["gear"].to_numpy(int)[near]
+        g[np.abs(gt[near] - vt) > 0.5] = 0  # no reading close enough
+        gear = [int(v) if v else None for v in g]
     x = np.full(len(vt), np.nan)
     y = np.full(len(vt), np.nan)
     x[ok] = np.interp(rt[ok], t, ride["x"].to_numpy())
@@ -126,6 +139,7 @@ def build_timeline(
         "hrPeak": hr_peak,
         "temp": clean_list(temp, 0) if temp_c is not None else None,
         "tempUnit": u.temp,
+        "gear": gear,
         "lap": lap_no.tolist(),
         "lapEl": clean_list(lap_el, 2),
         "corner": corner_at,
@@ -181,6 +195,11 @@ def player_html(url: str, timeline: dict, start_t: float = 0.0) -> str:
         <circle id="dot" r="0.035" fill="#e6007e" stroke="#fff" stroke-width="0.01" />
       </svg>
     </div>
+    <!-- Gear (heard in the engine sound), bottom right, above the controls bar. -->
+    <div id="gear" style="position: absolute; right: 8px; bottom: 64px; display: none;
+         padding: 3px 10px; border-radius: 8px; background: rgba(0,0,0,.6);
+         font-weight: 800; white-space: nowrap; pointer-events: none;
+         font-size: clamp(12px, 3vw, 18px);"></div>
   </div>
   <div id="chapters" style="margin-top: 8px; max-height: 210px; overflow-y: auto;
        font-size: 13px; color: #ddd;"></div>
@@ -216,6 +235,12 @@ function update() {{
   const tc = D.temp ? D.temp[i] : null, tEl = document.getElementById('temp');
   if (tc === null || tc === undefined) {{ tEl.style.display = 'none'; }}
   else {{ tEl.style.display = ''; tEl.textContent = '🌡 ' + Math.round(tc) + D.tempUnit; }}
+  const g = D.gear ? D.gear[i] : null, gEl = document.getElementById('gear');
+  if (!g) {{ gEl.style.display = 'none'; }}
+  else {{
+    gEl.style.display = '';
+    gEl.textContent = (['', '1st', '2nd', '3rd', '4th', '5th', '6th'][g] || g) + ' gear';
+  }}
   document.getElementById('corner').textContent = D.corner[i] || '';
   const dot = document.getElementById('dot');
   if (D.x[i] === null) {{ dot.style.display = 'none'; }}

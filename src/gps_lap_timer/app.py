@@ -77,6 +77,8 @@ from gps_lap_timer.db import database_url, describe, ensure_schema, save_ride
 from gps_lap_timer.demo import demo_gpx
 from gps_lap_timer.fuse import fuse, gopro_share
 from gps_lap_timer.garmin import fetch_recent
+from gps_lap_timer.gears import BIKE as GEAR_BIKE
+from gps_lap_timer.gears import engine_for_video, ffmpeg_available, gear_track
 from gps_lap_timer.gopro import (
     VideoInfo,
     align,
@@ -1342,6 +1344,21 @@ def video_server() -> VideoServer:
     return VideoServer()
 
 
+@st.cache_data(show_spinner="Listening to the engine for gear changes…")
+def video_gears(path: str, mtime: float, _info: VideoInfo) -> pd.DataFrame | None:
+    """Gear through the video, from the engine sound (None if it can't be heard).
+    A published demo clip carries the engine speed in its telemetry; a local
+    video's sound is decoded with ffmpeg once and cached on disk."""
+    engine = _info.engine
+    if engine.empty:
+        if _info.url or not ffmpeg_available():
+            return None
+        engine = engine_for_video(_info.path)
+        if engine is None or engine.empty:
+            return None
+    return gear_track(engine, _info.gps, find_airtime(_info))
+
+
 if view == V_VIDEO:
     with (
         st.container()
@@ -1414,7 +1431,10 @@ if view == V_VIDEO:
             temp_c = ride_temperature(df)  # weather history at the track (cached)
         except (OSError, ValueError):
             temp_c = None
-        timeline = build_timeline(df, laps, ctimes, corners, info, lag, u, temp_c)
+        gears_seen = video_gears(str(info.path), stat.st_mtime, info)
+        timeline = build_timeline(
+            df, laps, ctimes, corners, info, lag, u, temp_c, gears_seen
+        )
         first = next((c["t"] for c in timeline["chapters"]), 0.0)
         components.html(
             player_html(
@@ -1428,6 +1448,13 @@ if view == V_VIDEO:
             f"{on_video} of your {len(laps)} laps are on this video. Click a lap to play "
             "from its start, or a corner button (C1, C2…) to play that corner on that "
             "lap with a 2-second run-up; hover a corner button for its time and speeds."
+            + (
+                f" The gear (bottom right) is worked out from the engine sound and "
+                f"speed for a {GEAR_BIKE.name}; it's left blank in the air, with the "
+                "clutch in, or when the engine can't be heard."
+                if gears_seen is not None
+                else ""
+            )
             + (
                 ""
                 if DEMO

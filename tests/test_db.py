@@ -174,6 +174,7 @@ def test_air_temperature_is_stored_with_the_ride(test_db):
 def test_schema_upgrades_an_older_database(test_db):
     """A database made by an earlier version (no temperature columns, the old
     view) gains the new columns and table without losing anything."""
+    save(test_db, "old", rounded_square(laps=3), Settings(gate_idx=5))
     with test_db.transaction():
         test_db.execute("DROP VIEW IF EXISTS lap_history")
         test_db.execute("ALTER TABLE laps DROP COLUMN IF EXISTS air_temp_c")
@@ -184,7 +185,6 @@ def test_schema_upgrades_an_older_database(test_db):
             "CREATE VIEW lap_history AS SELECT r.track_name, r.activity_date, "
             "r.file_name, l.*, r.gps_source FROM laps l JOIN rides r USING (ride_id)"
         )
-    save(test_db, "old", rounded_square(laps=3), Settings(gate_idx=5))
     db.ensure_schema(test_db)  # the upgrade
     assert db.ride_counts(test_db)["rides"] == 1  # the existing ride survived
     cols = {

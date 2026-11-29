@@ -58,6 +58,12 @@ class VideoInfo:
     # demo streams a published clip; `path` is then its telemetry file).
     url: str | None = None
     title: str | None = None
+    # Engine speed heard in the video's sound (see gears.py): video_t, rpm,
+    # strength. Only filled from a telemetry file; local videos compute it on
+    # demand, because that means decoding the audio.
+    engine: pd.DataFrame = field(
+        default_factory=lambda: pd.DataFrame(columns=["video_t", "rpm", "strength"])
+    )
 
 
 # ------------------------------------------------------------------ telemetry files
@@ -74,7 +80,7 @@ def save_telemetry(
         f["video_t"] = f["video_t"] - start_s
         return f
 
-    gps, accel = cut(video.gps), cut(video.accel)
+    gps, accel, engine = cut(video.gps), cut(video.accel), cut(video.engine)
     doc = {
         "version": 1,
         "duration_s": round(end_s - start_s, 3),
@@ -92,6 +98,12 @@ def save_telemetry(
             "g": accel["g"].round(3).tolist(),
         },
     }
+    if not engine.empty:
+        doc["engine"] = {
+            "video_t": engine["video_t"].round(3).tolist(),
+            "rpm": engine["rpm"].round(0).tolist(),
+            "strength": engine["strength"].round(2).tolist(),
+        }
     path.write_bytes(gzip.compress(json.dumps(doc, separators=(",", ":")).encode()))
 
 
@@ -111,6 +123,9 @@ def load_telemetry(path: Path, url: str | None = None, title: str | None = None)
         accel=pd.DataFrame(doc["accel"]),
         url=url,
         title=title,
+        engine=pd.DataFrame(
+            doc.get("engine") or {"video_t": [], "rpm": [], "strength": []}
+        ),
     )
 
 
