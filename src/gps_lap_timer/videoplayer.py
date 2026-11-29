@@ -146,33 +146,24 @@ def player_html(url: str, timeline: dict, start_t: float = 0.0) -> str:
            style="width: 100%; display: block; max-height: 520px;">
       <source src="{html.escape(url)}" type="video/mp4">
     </video>
-    <!-- One row across the top: lap/speed box on the left, heart rate + map on
-         the right. They share the width and shrink on narrow screens (sizes
-         use the player's width), so they never overlap. -->
+    <!-- One row across the top: on the left the lap/speed box with temperature
+         and heart rate on one line under it; the map alone in the top-right
+         corner. They share the width and shrink on narrow screens (sizes use
+         the player's width), so they never overlap. -->
     <div style="position: absolute; top: 8px; left: 8px; right: 8px; display: flex;
          justify-content: space-between; align-items: flex-start; gap: 8px;
          pointer-events: none;">
-      <div id="hud" style="flex: 0 1 auto; max-width: 60%; padding: 6px 10px;
-           background: rgba(0,0,0,.6); border-radius: 8px; line-height: 1.35;
-           font-size: clamp(11px, 2.6vw, 15px);">
-        <div id="lap" style="font-weight: 700; white-space: nowrap;">—</div>
-        <div id="speed" style="font-size: clamp(16px, 5vw, 26px); font-weight: 800;
-             white-space: nowrap;">—</div>
-        <div id="corner" style="color: #ffb347;"></div>
-      </div>
-      <!-- Right: the map in the top-right corner, then temperature and heart
-           rate side by side underneath it (one line; if the map is narrow the
-           line extends to the left rather than wrapping). -->
-      <div style="flex: 0 0 auto; width: clamp(84px, 26vw, 150px); display: flex;
-           flex-direction: column; align-items: stretch; gap: 4px;">
-        <svg id="map" viewBox="-0.05 -0.05 1.1 1.1" style="width: 100%;
-             aspect-ratio: 1 / 1; background: rgba(0,0,0,.55); border-radius: 8px;">
-          <polyline id="path" fill="none" stroke="#aaa" stroke-width="0.012"
-                    stroke-linejoin="round" />
-          <circle id="dot" r="0.035" fill="#e6007e" stroke="#fff" stroke-width="0.01" />
-        </svg>
-        <div style="display: flex; justify-content: flex-end; gap: 4px;
-             flex-wrap: nowrap;">
+      <div style="flex: 0 1 auto; max-width: 60%; display: flex;
+           flex-direction: column; align-items: flex-start; gap: 4px;">
+        <div id="hud" style="padding: 6px 10px; background: rgba(0,0,0,.6);
+             border-radius: 8px; line-height: 1.35;
+             font-size: clamp(11px, 2.6vw, 15px);">
+          <div id="lap" style="font-weight: 700; white-space: nowrap;">—</div>
+          <div id="speed" style="font-size: clamp(16px, 5vw, 26px); font-weight: 800;
+               white-space: nowrap;">—</div>
+          <div id="corner" style="color: #ffb347;"></div>
+        </div>
+        <div style="display: flex; gap: 4px; flex-wrap: nowrap;">
           <div id="temp" style="flex: 0 0 auto; padding: 2px 8px; border-radius: 6px;
                display: none; background: rgba(0,0,0,.6); font-weight: 700;
                white-space: nowrap; font-size: clamp(10px, 2.2vw, 13px);
@@ -182,6 +173,13 @@ def player_html(url: str, timeline: dict, start_t: float = 0.0) -> str:
                font-size: clamp(10px, 2.2vw, 13px);"></div>
         </div>
       </div>
+      <svg id="map" viewBox="-0.05 -0.05 1.1 1.1" style="flex: 0 0 auto;
+           width: clamp(84px, 26vw, 150px); aspect-ratio: 1 / 1;
+           background: rgba(0,0,0,.55); border-radius: 8px;">
+        <polyline id="path" fill="none" stroke="#aaa" stroke-width="0.012"
+                  stroke-linejoin="round" />
+        <circle id="dot" r="0.035" fill="#e6007e" stroke="#fff" stroke-width="0.01" />
+      </svg>
     </div>
   </div>
   <div id="chapters" style="margin-top: 8px; max-height: 210px; overflow-y: auto;
