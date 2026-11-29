@@ -109,21 +109,46 @@ def hourly_temps(lat: float, lon: float, day: str) -> dict | None:
     return found
 
 
-def ride_temperature(ride: pd.DataFrame) -> pd.Series | None:
-    """Air temperature (°C) at every point of the ride, or None if unknown."""
+SOURCE = "Open-Meteo hourly 2 m air temperature"
+
+
+def ride_hourly(ride: pd.DataFrame) -> pd.DataFrame:
+    """The hourly readings covering a ride (from an hour before to an hour
+    after), as time_utc / temp_c. Empty if unknown. This is what gets stored
+    with the ride, so the database keeps the source data long term."""
+    cols = ["time_utc", "temp_c"]
     if ride.empty:
-        return None
+        return pd.DataFrame(columns=cols)
     lat, lon = float(ride["lat"].median()), float(ride["lon"].median())
     start, end = ride["time"].iloc[0], ride["time"].iloc[-1]
     times, temps = [], []
-    for day in pd.date_range(start.normalize(), end.normalize(), freq="D"):
+    first = (start - pd.Timedelta(hours=1)).normalize()
+    last = (end + pd.Timedelta(hours=1)).normalize()
+    for day in pd.date_range(first, last, freq="D"):
         data = hourly_temps(lat, lon, day.strftime("%Y-%m-%d"))
         if data:
             times += data["time_utc"]
             temps += data["temp_c"]
     if not times:
+        return pd.DataFrame(columns=cols)
+    out = pd.DataFrame(
+        {
+            "time_utc": pd.to_datetime(times, utc=True),
+            "temp_c": np.asarray(temps, float),
+        }
+    ).sort_values("time_utc")
+    window = (out["time_utc"] >= start - pd.Timedelta(hours=1)) & (
+        out["time_utc"] <= end + pd.Timedelta(hours=1)
+    )
+    return out[window].reset_index(drop=True)
+
+
+def ride_temperature(ride: pd.DataFrame) -> pd.Series | None:
+    """Air temperature (°C) at every point of the ride, or None if unknown."""
+    hourly = ride_hourly(ride)
+    if hourly.empty:
         return None
-    hours = pd.to_datetime(times, utc=True)
-    x = (hours - start).total_seconds().to_numpy()
+    start = ride["time"].iloc[0]
+    x = (hourly["time_utc"] - start).dt.total_seconds().to_numpy()
     t = (ride["time"] - start).dt.total_seconds().to_numpy()
-    return pd.Series(np.interp(t, x, np.asarray(temps, dtype=float)), index=ride.index)
+    return pd.Series(np.interp(t, x, hourly["temp_c"].to_numpy()), index=ride.index)

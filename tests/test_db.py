@@ -78,6 +78,27 @@ def test_analyse_matches_a_direct_lap_count():
     assert set(r.lines) == {"start"}
 
 
+def hourly_for(df, start_c=8.0, per_hour=2.0):
+    """Hourly readings around a ride: start_c at the ride's start hour, rising."""
+    t0 = df["time"].iloc[0].floor("h")
+    hours = pd.date_range(t0 - pd.Timedelta(hours=1), periods=4, freq="h")
+    return pd.DataFrame(
+        {"time_utc": hours, "temp_c": [start_c + per_hour * (k - 1) for k in range(4)]}
+    )
+
+
+def test_ride_and_lap_air_temperatures():
+    df = rounded_square(laps=4)
+    laps = analyse(df, Settings(gate_idx=5), None).laps
+    ride_temp, with_temps = db._air_temps(df, laps, hourly_for(df))
+    # The fake readings rise 2 °C an hour from 8 °C at the start hour.
+    assert 8.0 <= ride_temp <= 10.0
+    assert with_temps["air_temp_c"].notna().all()
+    assert with_temps["air_temp_c"].is_monotonic_increasing  # later laps warmer
+    none_temp, no_temps = db._air_temps(df, laps, None)
+    assert none_temp is None and no_temps["air_temp_c"].isna().all()
+
+
 # ------------------------------------------------------------------ PostgreSQL
 @pytest.fixture
 def test_db():
@@ -125,6 +146,54 @@ def test_ride_is_saved_with_all_its_rows(test_db):
     assert segs == 3 * 9
     hist = test_db.execute("SELECT count(*) FROM lap_history").fetchone()[0]
     assert hist == 3
+
+
+def test_air_temperature_is_stored_with_the_ride(test_db):
+    df = rounded_square(laps=4)
+    hourly = hourly_for(df)
+    db.save_ride(
+        test_db,
+        ride_id="t1",
+        file_name="2026-11-15_t.zip",
+        activity_date=pd.Timestamp("2026-11-15").date(),
+        df=df,
+        result=analyse(df, Settings(gate_idx=5), None),
+        weather=hourly,
+        weather_source="test source",
+    )
+    ride = test_db.execute("SELECT air_temp_c, air_temp_source FROM rides").fetchone()
+    assert 8.0 <= ride[0] <= 10.0 and ride[1] == "test source"
+    laps = test_db.execute("SELECT air_temp_c FROM laps ORDER BY lap").fetchall()
+    assert all(r[0] is not None for r in laps)
+    stored = test_db.execute("SELECT count(*) FROM weather_hourly").fetchone()[0]
+    assert stored == len(hourly)
+    in_view = test_db.execute("SELECT lap_air_temp_c FROM lap_history").fetchall()
+    assert all(r[0] is not None for r in in_view)
+
+
+def test_schema_upgrades_an_older_database(test_db):
+    """A database made by an earlier version (no temperature columns, the old
+    view) gains the new columns and table without losing anything."""
+    with test_db.transaction():
+        test_db.execute("DROP VIEW IF EXISTS lap_history")
+        test_db.execute("ALTER TABLE laps DROP COLUMN IF EXISTS air_temp_c")
+        test_db.execute("ALTER TABLE rides DROP COLUMN IF EXISTS air_temp_c")
+        test_db.execute("ALTER TABLE rides DROP COLUMN IF EXISTS air_temp_source")
+        test_db.execute("DROP TABLE IF EXISTS weather_hourly")
+        test_db.execute(
+            "CREATE VIEW lap_history AS SELECT r.track_name, r.activity_date, "
+            "r.file_name, l.*, r.gps_source FROM laps l JOIN rides r USING (ride_id)"
+        )
+    save(test_db, "old", rounded_square(laps=3), Settings(gate_idx=5))
+    db.ensure_schema(test_db)  # the upgrade
+    assert db.ride_counts(test_db)["rides"] == 1  # the existing ride survived
+    cols = {
+        r[0]
+        for r in test_db.execute(
+            "SELECT column_name FROM information_schema.columns WHERE table_name='laps'"
+        ).fetchall()
+    }
+    assert "air_temp_c" in cols
 
 
 def test_saving_again_replaces_instead_of_duplicating(test_db):

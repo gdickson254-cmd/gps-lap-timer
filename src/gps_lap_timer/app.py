@@ -149,7 +149,8 @@ from gps_lap_timer.views import (
     V_VIDEO,
     VIEWS,
 )
-from gps_lap_timer.weather import ride_temperature
+from gps_lap_timer.weather import SOURCE as WEATHER_SOURCE
+from gps_lap_timer.weather import ride_hourly, ride_temperature
 
 LAP_COLOURS = px.colors.qualitative.Plotly
 ACTIVITIES_DIR = Path(
@@ -597,6 +598,10 @@ def save_to_db(
     result = analyse(ride_df, s, ride_df.attrs.get("calories"))
     start = ride_df["time"].iloc[0]
     day, _ = ride_day(start)
+    try:
+        hourly = ride_hourly(ride_df)  # air temperature (cached weather history)
+    except (OSError, ValueError):
+        hourly = None
     with db_connect(url) as conn:
         ensure_schema(conn)
         save_ride(
@@ -607,6 +612,8 @@ def save_to_db(
             df=ride_df,
             result=result,
             food=food_summary(start),
+            weather=hourly,
+            weather_source=WEATHER_SOURCE,
         )
 
 

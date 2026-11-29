@@ -23,6 +23,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import quote, urlsplit
 
+import numpy as np
 import pandas as pd
 import psycopg
 from dotenv import load_dotenv
@@ -36,7 +37,7 @@ URL_VAR = "LAP_TIMER_DATABASE_URL"
 TEST_URL_VAR = "LAP_TIMER_TEST_DATABASE_URL"
 ROLE = "lap_timer"
 DATABASES = ("lap_timer", "lap_timer_test")
-SCHEMA_VERSION = 2  # 2: rides.gps_source
+SCHEMA_VERSION = 3  # 2: rides.gps_source; 3: air temperature
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS schema_version (
@@ -151,10 +152,27 @@ CREATE TABLE IF NOT EXISTS starts (
 -- Version 2: which GPS the laps came from ("watch" or "gopro+watch").
 ALTER TABLE rides ADD COLUMN IF NOT EXISTS gps_source text;
 
--- Handy for querying: every lap with its ride's date and track. (New columns go
--- at the end: PostgreSQL lets a view gain columns there without dropping it.)
+-- Version 3: air temperature (weather history at the track), kept long term:
+-- the ride's and each lap's average, plus the hourly readings it came from.
+ALTER TABLE rides ADD COLUMN IF NOT EXISTS air_temp_c double precision;
+ALTER TABLE rides ADD COLUMN IF NOT EXISTS air_temp_source text;
+ALTER TABLE laps ADD COLUMN IF NOT EXISTS air_temp_c double precision;
+CREATE TABLE IF NOT EXISTS weather_hourly (
+    ride_id   text NOT NULL REFERENCES rides ON DELETE CASCADE,
+    time_utc  timestamptz NOT NULL,
+    temp_c    double precision,
+    PRIMARY KEY (ride_id, time_utc)
+);
+
+-- Handy for querying: every lap with its ride's date and track. Columns are
+-- listed explicitly and new ones only ever go at the end, because PostgreSQL
+-- lets an existing view gain columns there without dropping it.
 CREATE OR REPLACE VIEW lap_history AS
-SELECT r.track_name, r.activity_date, r.file_name, l.*, r.gps_source
+SELECT r.track_name, r.activity_date, r.file_name,
+       l.ride_id, l.lap, l.start_s, l.end_s, l.time_s, l.distance_m, l.avg_kmh,
+       l.max_kmh, l.status, l.avg_hr, l.max_hr, l.kcal,
+       r.gps_source,
+       l.air_temp_c AS lap_air_temp_c
 FROM laps l JOIN rides r USING (ride_id);
 """
 
@@ -199,6 +217,26 @@ def _rows(frame: pd.DataFrame | None, cols: list[str]) -> list[tuple]:
     ]
 
 
+def _air_temps(
+    df: pd.DataFrame, laps: pd.DataFrame, weather: pd.DataFrame | None
+) -> tuple[float | None, pd.DataFrame]:
+    """The ride's average air temperature and each lap's (°C), from hourly data."""
+    laps = laps.copy()
+    laps["air_temp_c"] = np.nan
+    if weather is None or weather.empty:
+        return None, laps
+    start = df["time"].iloc[0]
+    x = (weather["time_utc"] - start).dt.total_seconds().to_numpy()
+    temps = weather["temp_c"].to_numpy(dtype=float)
+    t = df["t"].to_numpy()
+    at_points = np.interp(t, x, temps)
+    for i, lap in laps.iterrows():
+        inside = (t >= lap["start_s"]) & (t <= lap["end_s"])
+        if inside.any():
+            laps.at[i, "air_temp_c"] = float(at_points[inside].mean())
+    return float(at_points.mean()), laps
+
+
 def save_ride(
     conn: psycopg.Connection,
     *,
@@ -208,11 +246,19 @@ def save_ride(
     df: pd.DataFrame,
     result: RideResult,
     food: dict[str, Any] | None = None,
+    weather: pd.DataFrame | None = None,
+    weather_source: str | None = None,
 ) -> None:
-    """Replace everything stored for this ride with `result`, in one transaction."""
+    """Replace everything stored for this ride with `result`, in one transaction.
+
+    `weather` is the hourly air temperature around the ride (time_utc,
+    temp_c); the ride's and each lap's average temperature are worked out from
+    it, and the readings themselves are stored too.
+    """
     summary = {k: none_if_nan(v) for k, v in ride_summary(df, result).items()}
     food = {k: none_if_nan(v) for k, v in (food or {}).items()}
     laps = result.laps.join(result.body.drop(columns=["start_s"], errors="ignore"))
+    ride_temp, laps = _air_temps(df, laps, weather)
     with conn.transaction(), conn.cursor() as cur:
         cur.execute("DELETE FROM rides WHERE ride_id = %s", (ride_id,))
         cur.execute(
@@ -222,9 +268,10 @@ def save_ride(
                 duration_s, distance_m, calories, avg_hr, max_hr, track_name,
                 line_width_m, lines, laps, clean_laps, best_lap_s, avg_lap_s,
                 lap_spread_s, ideal_lap_s, food_kcal, food_carbs_g, food_protein_g,
-                carbs_before_ride_g, day_burned_kcal, gps_source)
+                carbs_before_ride_g, day_burned_kcal, gps_source, air_temp_c,
+                air_temp_source)
             VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s,
-                    %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                    %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
             """,
             (
                 ride_id,
@@ -252,11 +299,21 @@ def save_ride(
                 food.get("carbs_before_ride_g"),
                 food.get("day_burned_kcal"),
                 summary["gps_source"],
+                ride_temp,
+                weather_source if ride_temp is not None else None,
             ),
         )
+        if weather is not None and not weather.empty:
+            cur.executemany(
+                "INSERT INTO weather_hourly (ride_id, time_utc, temp_c) VALUES (%s, %s, %s)",
+                [
+                    (ride_id, t.to_pydatetime(), none_if_nan(v))
+                    for t, v in zip(weather["time_utc"], weather["temp_c"], strict=True)
+                ],
+            )
         lap_cols = [
             "lap", "start_s", "end_s", "time_s", "distance_m", "avg_kmh",
-            "max_kmh", "status", "avg_hr", "max_hr", "kcal",
+            "max_kmh", "status", "avg_hr", "max_hr", "kcal", "air_temp_c",
         ]  # fmt: skip
         cur.executemany(
             f"INSERT INTO laps (ride_id, {', '.join(lap_cols)}) "
